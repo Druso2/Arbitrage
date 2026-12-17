@@ -6,7 +6,35 @@ import ccxt
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="Arbitrage Tracking", page_icon="📊", layout="wide")
+st.set_page_config(
+    page_title="Arbitrage Tracking",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 2rem; padding-bottom: 3rem; max-width: 1600px; }
+      [data-testid="stSidebar"] { border-right: 1px solid rgba(128,128,128,.18); }
+      [data-testid="stMetric"] {
+        background: rgba(128,128,128,.07);
+        border: 1px solid rgba(128,128,128,.16);
+        padding: 1rem 1.1rem;
+        border-radius: 12px;
+      }
+      [data-testid="stMetricLabel"] p { font-size: .88rem; }
+      [data-testid="stMetricValue"] { font-size: 1.8rem; }
+      div.stButton > button[kind="primary"] {
+        min-height: 2.8rem; border-radius: 9px; font-weight: 650;
+      }
+      [data-testid="stDataFrame"] { border: 1px solid rgba(128,128,128,.2); border-radius: 10px; overflow: hidden; }
+      h1 { letter-spacing: -.035em; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 EXCHANGES = {
     "Binance": "binance",
@@ -167,8 +195,16 @@ def scan(exchange_names, quote_assets, trade_size, fees, min_net_pct, max_pairs)
     return opportunities, errors
 
 
-st.title("Arbitrage Tracking")
-st.caption("Live spot-market monitoring across exchanges. Read-only scanner — it does not place trades.")
+header_left, header_right = st.columns([4, 1])
+with header_left:
+    st.title("Arbitrage Tracking")
+    st.caption("Spot-market opportunities across exchanges · Live public market data · Read-only")
+with header_right:
+    st.markdown(
+        "<div style='text-align:right;padding-top:1.2rem;font-size:.82rem;opacity:.72'>"
+        "NO TRADE EXECUTION<br>NO API KEYS REQUIRED</div>",
+        unsafe_allow_html=True,
+    )
 
 with st.sidebar:
     st.header("Scanner settings")
@@ -184,7 +220,12 @@ with st.sidebar:
     max_pairs = st.slider("Maximum common pairs to scan", min_value=10, max_value=250, value=75, step=5)
     run_scan = st.button("Run live scan", type="primary", use_container_width=True)
 
-st.info("Estimates use visible order-book depth and the fee inputs above. They exclude withdrawal, deposit, network, transfer, funding and tax costs. Prices can change before execution. A displayed spread is not a guaranteed profit.")
+with st.expander("How to interpret these estimates", expanded=False):
+    st.caption(
+        "Calculations use visible order-book depth and the fee inputs above. "
+        "They exclude withdrawal, deposit, network, transfer, funding and tax costs. "
+        "Prices can change before execution; a displayed spread is not a guaranteed profit."
+    )
 
 if len(selected) < 2:
     st.warning("Select at least two exchanges.")
