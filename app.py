@@ -44,7 +44,15 @@ def buy_vwap(asks, quote_budget):
     remaining = quote_budget
     base_bought = 0.0
     quote_spent = 0.0
-    for price, amount in asks:
+    for level in asks:
+        # Some exchange adapters append extra fields (for example order count).
+        # Only price and amount are needed for VWAP calculations.
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        try:
+            price, amount = float(level[0]), float(level[1])
+        except (TypeError, ValueError):
+            continue
         if price <= 0 or amount <= 0:
             continue
         take = min(amount, remaining / price)
@@ -60,7 +68,14 @@ def buy_vwap(asks, quote_budget):
 def sell_vwap(bids, base_amount):
     remaining = base_amount
     quote_received = 0.0
-    for price, amount in bids:
+    for level in bids:
+        # Accept order-book levels with optional exchange-specific extra fields.
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        try:
+            price, amount = float(level[0]), float(level[1])
+        except (TypeError, ValueError):
+            continue
         if price <= 0 or amount <= 0:
             continue
         take = min(amount, remaining)
