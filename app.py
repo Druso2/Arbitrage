@@ -200,25 +200,94 @@ elif run_scan:
 if "scan_rows" in st.session_state:
     rows = st.session_state["scan_rows"]
     errors = st.session_state.get("scan_errors", [])
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Opportunities", len(rows))
-    c2.metric("Best estimated net spread", f"{rows[0]['Net spread %']:.3f}%" if rows else "—")
-    c3.metric("Last scan", st.session_state.get("scan_time", "—"))
+    scan_time = st.session_state.get("scan_time", "—")
+
+    # Keep the headline view compact so the important columns remain visible.
+    metric_cols = st.columns([1, 1, 1.25], gap="medium")
+    metric_cols[0].metric("Opportunities", f"{len(rows):,}")
+    metric_cols[1].metric(
+        "Best estimated net spread",
+        f"{rows[0]['Net spread %']:.3f}%" if rows else "—"
+    )
+    metric_cols[2].metric(
+        "Last scan (UTC)",
+        scan_time[11:19] if len(scan_time) >= 19 else scan_time
+    )
+    if len(scan_time) >= 10:
+        st.caption(f"Scan date: {scan_time[:10]} · Results are indicative, not executable quotes.")
+
     if rows:
         frame = pd.DataFrame(rows)
+
+        st.subheader("Best opportunities")
+        st.caption("Sorted by estimated net spread, highest first. Select a row to inspect it.")
+
+        # A concise default table avoids forcing users to scroll sideways to see
+        # the pair, exchanges, and estimated return.
+        overview = frame[[
+            "Pair", "Buy on", "Sell on", "Buy VWAP", "Sell VWAP",
+            "Est. profit", "Net spread %"
+        ]].rename(columns={
+            "Buy on": "Buy exchange",
+            "Sell on": "Sell exchange",
+            "Buy VWAP": "Buy price",
+            "Sell VWAP": "Sell price",
+            "Est. profit": "Est. profit",
+            "Net spread %": "Net spread"
+        })
         st.dataframe(
-            frame.style.format({
-                "Buy VWAP": "{:.8g}", "Sell VWAP": "{:.8g}",
-                "Size (base)": "{:.8g}", "Capital incl. fee": "{:.4f}",
-                "Net proceeds": "{:.4f}", "Est. profit": "{:.4f}",
-                "Net spread %": "{:.3f}%"
-            }),
-            use_container_width=True, hide_index=True
+            overview,
+            column_config={
+                "Pair": st.column_config.TextColumn("Pair", width="small"),
+                "Buy exchange": st.column_config.TextColumn("Buy", width="small"),
+                "Sell exchange": st.column_config.TextColumn("Sell", width="small"),
+                "Buy price": st.column_config.NumberColumn("Buy price", format="%.8g", width="medium"),
+                "Sell price": st.column_config.NumberColumn("Sell price", format="%.8g", width="medium"),
+                "Est. profit": st.column_config.NumberColumn("Profit*", format="%.4f", width="small"),
+                "Net spread": st.column_config.NumberColumn("Net %", format="%.3f%%", width="small"),
+            },
+            use_container_width=True,
+            hide_index=True,
+            height=min(620, 38 * (len(overview) + 1)),
         )
-        st.download_button("Download results as CSV", frame.to_csv(index=False).encode("utf-8"),
-                           file_name="arbitrage_opportunities.csv", mime="text/csv")
+        st.caption("*Estimated profit is expressed in the pair's quote currency.")
+
+        with st.expander("Show full calculation details"):
+            details = frame[[
+                "Pair", "Buy on", "Sell on", "Size (base)",
+                "Capital incl. fee", "Net proceeds", "Est. profit", "Net spread %"
+            ]].rename(columns={
+                "Buy on": "Buy exchange",
+                "Sell on": "Sell exchange",
+                "Size (base)": "Base size",
+                "Capital incl. fee": "Capital incl. fees",
+                "Net spread %": "Net spread (%)"
+            })
+            st.dataframe(
+                details,
+                column_config={
+                    "Pair": st.column_config.TextColumn("Pair", width="small"),
+                    "Buy exchange": st.column_config.TextColumn("Buy", width="small"),
+                    "Sell exchange": st.column_config.TextColumn("Sell", width="small"),
+                    "Base size": st.column_config.NumberColumn("Base size", format="%.8g"),
+                    "Capital incl. fees": st.column_config.NumberColumn("Capital incl. fees", format="%.4f"),
+                    "Net proceeds": st.column_config.NumberColumn("Net proceeds", format="%.4f"),
+                    "Est. profit": st.column_config.NumberColumn("Profit", format="%.4f"),
+                    "Net spread (%)": st.column_config.NumberColumn("Net spread", format="%.3f%%"),
+                },
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.download_button(
+            "Download results as CSV",
+            frame.to_csv(index=False).encode("utf-8"),
+            file_name="arbitrage_opportunities.csv",
+            mime="text/csv",
+        )
     else:
         st.warning("No opportunities met the selected minimum spread. Try lowering the threshold or changing the quote currencies.")
+
     if errors:
         with st.expander("Exchange warnings"):
             for error in errors:
