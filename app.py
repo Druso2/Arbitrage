@@ -468,7 +468,7 @@ if "scan_rows" in st.session_state:
             filtered = filtered[filtered["Pair"].str.upper().str.contains(pair_query, na=False)]
         filtered = filtered.sort_values(by=sort_by, ascending=False)
         r1, r2, r3 = st.columns([1.2, 1.3, 2.0])
-        refresh_sec = r1.selectbox("Auto-refresh", key="refresh_sec", key="refresh_sec", [0, 30, 60], format_func=lambda s: "Off" if s == 0 else f"{s}s")
+        refresh_sec = r1.selectbox("Auto-refresh", [0, 30, 60], format_func=lambda s: "Off" if s == 0 else f"{s}s"), key="refresh_sec")
         min_profit_ccy = r2.selectbox("Min profit basis", ["Profit (GBP)", "Profit (USD)"])
         min_profit_val = r2.number_input("Min profit", min_value=0.0, value=0.0, step=1.0)
         muted_exchanges = r3.multiselect(
