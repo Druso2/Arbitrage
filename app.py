@@ -44,6 +44,7 @@ EXCHANGES = {
     "KuCoin": "kucoin",
     "Bybit": "bybit",
     "Bitget": "bitget",
+    "Crypto.com Exchange": "cryptocom",
 }
 QUOTES = ["USDT", "USDC", "USD", "GBP", "BTC", "ETH"]
 
@@ -208,7 +209,7 @@ with header_right:
 
 with st.sidebar:
     st.header("Scanner settings")
-    selected = st.multiselect("Exchanges", list(EXCHANGES), default=["Binance", "Kraken", "Coinbase"])
+    selected = st.multiselect("Exchanges", list(EXCHANGES), default=["Binance", "Kraken", "Coinbase", "Crypto.com Exchange"])
     quotes = st.multiselect("Quote currencies", QUOTES, default=["USDT", "USD", "GBP"])
     trade_size = st.number_input("Trade size (quote currency)", min_value=10.0, max_value=100000.0, value=500.0, step=50.0)
     st.caption("Enter each exchange's taker fee as a percentage. Defaults are illustrative; verify your own account tier.")
