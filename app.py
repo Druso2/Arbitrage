@@ -535,6 +535,13 @@ if "scan_rows" in st.session_state:
                 st.write(error)
 else:
     st.info("Pick your exchanges in the sidebar, then click **Find price gaps**.")
-        if refresh_sec > 0:
-            time.sleep(refresh_sec)
-            st.rerun()
+
+refresh_interval = int(refresh_sec) if refresh_sec else None
+
+@st.fragment(run_every=refresh_interval)
+def live_arbitrage_panel():
+    st.caption(f"Auto-refresh: {'Off' if not refresh_interval else f'Every {refresh_interval}s'}")
+    if "styled_overview" in globals():
+        st.dataframe(styled_overview, use_container_width=True, hide_index=True, column_config=column_cfg)
+
+live_arbitrage_panel()
