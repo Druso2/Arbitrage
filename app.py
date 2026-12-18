@@ -387,6 +387,7 @@ if "scan_rows" in st.session_state:
 
     if rows:
         top = rows[0]
+        st.markdown(format_spotlight_summary(top))
         st.markdown(
             f"""
             <div class="spotlight-card">
