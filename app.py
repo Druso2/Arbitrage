@@ -18,15 +18,34 @@ def format_profit_badge(row):
 def format_route_icons(row):
     return f"↗ {row.get('Buy on', '')}  ↘ {row.get('Sell on', '')}"
 
-FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08, "BTC": 60000.0}
+import urllib.request
+import json
+
+FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08, "BTC": 60000.0}
+
+@st.cache_data(ttl=300)
+def get_fx_to_usd():
+    rates = dict(FALLBACK_FX_TO_USD)
+    try:
+        url = "https://api.frankfurter.dev/v2/rates?base=GBP&quotes=USD"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = payload if isinstance(payload, list) else [payload]
+        for row in rows:
+            if str(row.get("quote", "")).upper() == "USD" and row.get("rate"):
+                rates["GBP"] = float(row["rate"])
+    except Exception:
+        pass
+    return rates
 
 def convert_profit(amount, quote, target_ccy):
+    fx = get_fx_to_usd()
     q = str(quote or "USD").upper()
     t = str(target_ccy or "GBP").upper()
     if q == t:
         return float(amount)
-    usd_val = float(amount) * FX_TO_USD.get(q, 1.0)
-    target_rate = FX_TO_USD.get(t, 1.0)
+    usd_val = float(amount) * fx.get(q, 1.0)
+    target_rate = fx.get(t, 1.0)
     return usd_val / target_rate if target_rate else usd_val
 
 def format_spotlight_summary(top):
