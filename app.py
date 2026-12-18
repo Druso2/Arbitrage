@@ -378,10 +378,11 @@ if "scan_rows" in st.session_state:
 
         frame = pd.DataFrame(rows)
 
-        f1, f2, f3 = st.columns([1.2, 2.2, 1.1])
+        f1, f2, f3, f4 = st.columns([1.1, 1.5, 1.8, 1.0])
         quote_filter = f1.selectbox("Currency", ["All"] + sorted(frame["Quote"].unique().tolist()))
-        pair_query = f2.text_input("Search coin", placeholder="BTC, ETH, SOL…").strip().upper()
-        f3.download_button(
+        sort_by = f2.selectbox("Sort by", ["Profit after fees (%)", "Est. profit"])
+        pair_query = f3.text_input("Search coin", placeholder="BTC, ETH, SOL…").strip().upper()
+        f4.download_button(
             "Download CSV",
             frame.to_csv(index=False).encode("utf-8"),
             file_name="arbitrage_opportunities.csv",
@@ -394,6 +395,7 @@ if "scan_rows" in st.session_state:
             filtered = filtered[filtered["Quote"] == quote_filter]
         if pair_query:
             filtered = filtered[filtered["Pair"].str.upper().str.contains(pair_query, na=False)]
+        filtered = filtered.sort_values(by=sort_by, ascending=False)
 
         tab_table, tab_chart, tab_details = st.tabs([
             "Price gaps",
