@@ -48,7 +48,7 @@ def passes_fee_and_depth(buy_ex, sell_ex, symbol, min_depth_usd=250.0, gbpusd=1.
 import pandas as pd
 import streamlit as st
 
-CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€", "USDT": "₮", "USDC": "$", "BTC": "₿"}
+CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€", "USDT": "₮", "USDC": "$"}
 
 def format_profit_badge(row):
     sym = CURRENCY_SYMBOLS.get(str(row.get("Quote", "")).upper(), "")
@@ -63,19 +63,22 @@ def format_route_icons(row):
 import urllib.request
 import json
 
-FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08, "BTC": 60000.0}
+FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08}
 
 @st.cache_data(ttl=300)
 def get_fx_to_usd():
     rates = dict(FALLBACK_FX_TO_USD)
     try:
-        url = "https://api.frankfurter.dev/v2/rates?base=GBP&quotes=USD"
+        url = "https://api.frankfurter.dev/v2/rates?base=GBP&quotes=USD,EUR"
         with urllib.request.urlopen(url, timeout=5) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload if isinstance(payload, list) else [payload]
         for row in rows:
-            if str(row.get("quote", "")).upper() == "USD" and row.get("rate"):
-                rates["GBP"] = float(row["rate"])
+            quote = str(row.get("quote", "")).upper()
+            if quote in ("USD", "EUR") and row.get("rate"):
+                # Frankfurter reports quote units per one GBP.
+                rates[quote] = 1.0 / float(row["rate"])
+        rates["GBP"] = 1.0
     except Exception:
         pass
     return rates
@@ -86,25 +89,14 @@ def convert_profit(amount, quote, target_ccy):
     t = str(target_ccy or "GBP").upper()
     if q == t:
         return float(amount)
-    usd_val = float(amount) * fx.get(q, 1.0)
-    target_rate = fx.get(t, 1.0)
-    return usd_val / target_rate if target_rate else usd_val
-
-WITHDRAWAL_FEE_FALLBACK = {"BTC": 0.0002, "ETH": 0.0015, "SOL": 0.01, "USDT": 1.0, "USDC": 1.0}
+    usd_value = float(amount) * fx.get(q, 1.0)
+    target_usd_value = fx.get(t, 1.0)
+    return usd_value / target_usd_value if target_usd_value else usd_value
 
 def net_profit_after_transfer_fees(row):
-    est = float(row.get("Est. profit", 0.0))
-    quote = str(row.get("Quote", "USD")).upper()
-    base = str(row.get("Pair", "")).split("/")[0].upper()
-    explicit_fee = row.get("Withdrawal fee")
-    if explicit_fee is not None and explicit_fee != "":
-        fee_quote = float(explicit_fee)
-    else:
-        fx = get_fx_to_usd() if "get_fx_to_usd" in globals() else FALLBACK_FX_TO_USD
-        base_fee = WITHDRAWAL_FEE_FALLBACK.get(base, 0.0)
-        base_usd = base_fee * fx.get(base, 1.0)
-        fee_quote = convert_profit(base_usd, "USD", quote) if base_usd else 0.0
-    return est - fee_quote
+    # No verified route-specific withdrawal fee source is connected yet.
+    # Never subtract guessed network/withdrawal fees from estimated profit.
+    return float(row.get("Est. profit", 0.0))
 
 def format_spotlight_summary(top):
     quote = str(top.get("Quote", "")).upper()
@@ -223,7 +215,7 @@ EXCHANGES = {
     "Crypto.com Exchange": "cryptocom",
 }
 EXCHANGE_LABELS = {v: k for k, v in EXCHANGES.items()}
-QUOTES = ["USDT", "USDC", "USD", "GBP", "BTC", "ETH"]
+QUOTES = ["USDT", "USDC", "USD", "GBP", "EUR"]
 
 
 @st.cache_resource
@@ -322,7 +314,12 @@ def scan(exchange_names, quote_assets, trade_size, fees, min_net_pct, max_pairs)
         for s, count in counts.items()
         if count >= 2 and s.split("/")[-1].split(":")[0] in quote_assets
     }
-    symbols = sorted(common)[:max_pairs]
+    # Prioritise major assets so alphabetical truncation cannot omit them.
+    priority = {"BTC": 0, "ETH": 1, "SOL": 2, "XRP": 3, "BNB": 4, "DOGE": 5}
+    symbols = sorted(
+        common,
+        key=lambda item: (priority.get(item.split("/")[0].upper(), 99), item),
+    )[:max_pairs]
     if not symbols:
         return [], errors + ["No common spot markets found for the selected quote assets."]
 
@@ -414,7 +411,7 @@ with st.sidebar:
     )
     quotes = st.multiselect("Pay with / priced in", QUOTES, default=["USDT", "USD", "GBP"])
     trade_size = st.number_input(
-        "Amount to spend",
+        "Amount to spend (in each pair's quote currency)",
         min_value=10.0,
         max_value=100000.0,
         value=500.0,
@@ -446,8 +443,10 @@ with st.sidebar:
 
 with st.expander("What is and isn't included", expanded=False):
     st.write(
-        "Includes visible order-book depth and your trading fee estimates. "
-        "Excludes withdrawal, deposit, network, transfer, FX, and tax costs."
+        "Includes visible order-book depth and your configured trading-fee estimates. "
+        "Profit is converted to GBP/USD using reference FX rates. "
+        "Withdrawal, deposit, network, transfer, account-specific fees and tax are not included. "
+        "Check transfer costs and available balances before treating an opportunity as executable."
     )
 
 if len(selected) < 2:
@@ -508,9 +507,23 @@ if "scan_rows" in st.session_state:
             filtered = filtered[filtered["Quote"] == quote_filter]
         if pair_query:
             filtered = filtered[filtered["Pair"].str.upper().str.contains(pair_query, na=False)]
+        # Add converted profit columns before sorting or filtering by them.
+        filtered = filtered.assign(
+            **{
+                "Profit (GBP)": filtered.apply(
+                    lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "GBP"), 2),
+                    axis=1,
+                ),
+                "Profit (USD)": filtered.apply(
+                    lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "USD"), 2),
+                    axis=1,
+                ),
+            }
+        )
         filtered = filtered.sort_values(by=sort_by, ascending=False)
         r1, r2, r3 = st.columns([1.2, 1.3, 2.0])
-        refresh_sec = r1.selectbox("Auto-refresh", [0, 30, 60], format_func=lambda s: "Off" if s == 0 else f"{s}s", key="refresh_sec")
+        refresh_sec = r1.selectbox("Auto-refresh", [0], format_func=lambda s: "Off", key="refresh_sec")
+        r1.caption("Run a fresh scan manually with Find price gaps.")
         min_profit_ccy = r2.selectbox("Min profit basis", ["Profit (GBP)", "Profit (USD)"])
         min_profit_val = r2.number_input("Min profit", min_value=0.0, value=0.0, step=1.0)
         muted_exchanges = r3.multiselect(
@@ -529,7 +542,6 @@ if "scan_rows" in st.session_state:
         ])
 
         with tab_table:
-            filtered = filtered.assign(**{"Profit (GBP)": filtered.apply(lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "GBP"), 2), axis=1), "Profit (USD)": filtered.apply(lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "USD"), 2), axis=1)})
             overview = filtered[[
                 "Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
                 "Profit (GBP)", "Profit (USD)"
@@ -546,7 +558,7 @@ if "scan_rows" in st.session_state:
                 hide_index=True,
                 height=min(580, 38 * (len(overview) + 1)),
             )
-            st.caption("Estimated profit is shown in the pair's quote currency.")
+            st.caption("Profit figures include configured trading fees only. Transfer and network fees are not deducted.")
 
         with tab_chart:
             if not filtered.empty:
@@ -578,16 +590,5 @@ if "scan_rows" in st.session_state:
 else:
     st.info("Pick your exchanges in the sidebar, then click **Find price gaps**.")
 
-refresh_sec = st.session_state.get('refresh_sec', 0)
-refresh_sec = st.session_state.get('refresh_sec', 0)
-refresh_interval = int(refresh_sec) if refresh_sec else None
-
-@st.fragment(run_every=refresh_interval)
-def live_arbitrage_panel():
-    st.caption(f"Auto-refresh: {'Off' if not refresh_interval else f'Every {refresh_interval}s'}")
-    table = st.session_state.get("arbitrage_table")
-    cfg = st.session_state.get("arbitrage_column_cfg")
-    if table is not None:
-        st.dataframe(table, use_container_width=True, hide_index=True, column_config=cfg)
-
-live_arbitrage_panel()
+# Automatic refresh is disabled until it can trigger a complete new market scan.
+# Use Find price gaps to fetch fresh order books.
