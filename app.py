@@ -16,8 +16,18 @@ def safe_load_exchange(exchange_id):
     except Exception:
         return None
 
-def passes_fee_and_depth(buy_ex, sell_ex, symbol, min_depth_quote=250.0):
+def quote_to_usd_rate(quote, gbpusd=1.27):
+    q = (quote or "").upper()
+    if q in ("USD", "USDT", "USDC"):
+        return 1.0
+    if q == "GBP":
+        return gbpusd
+    return 1.0
+
+def passes_fee_and_depth(buy_ex, sell_ex, symbol, min_depth_usd=250.0, gbpusd=1.27):
     try:
+        quote = symbol.split("/")[-1] if "/" in symbol else "USD"
+        fx = quote_to_usd_rate(quote, gbpusd=gbpusd)
         buy_ob = buy_ex.fetch_order_book(symbol, limit=5)
         sell_ob = sell_ex.fetch_order_book(symbol, limit=5)
         asks = buy_ob.get("asks") or []
@@ -26,7 +36,8 @@ def passes_fee_and_depth(buy_ex, sell_ex, symbol, min_depth_quote=250.0):
             return False, 0.0
         ask_px, ask_qty = asks[0][0], asks[0][1]
         bid_px, bid_qty = bids[0][0], bids[0][1]
-        if min(ask_qty * ask_px, bid_qty * bid_px) < min_depth_quote:
+        depth_usd = min(ask_qty * ask_px, bid_qty * bid_px) * fx
+        if depth_usd < min_depth_usd:
             return False, 0.0
         buy_fee = DEFAULT_TAKER_FEES.get(buy_ex.id, 0.002)
         sell_fee = DEFAULT_TAKER_FEES.get(sell_ex.id, 0.002)
