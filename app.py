@@ -402,9 +402,9 @@ if "scan_rows" in st.session_state:
         ])
 
         with tab_table:
-            overview = filtered[[
+            overview = filtered.assign(Currency=filtered["Quote"])[[
                 "Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
-                "Est. profit", "Profit after fees (%)"
+                "Est. profit", "Currency", "Profit after fees (%)"
             ]]
             st.dataframe(
                 overview,
