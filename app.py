@@ -541,7 +541,9 @@ refresh_interval = int(refresh_sec) if refresh_sec else None
 @st.fragment(run_every=refresh_interval)
 def live_arbitrage_panel():
     st.caption(f"Auto-refresh: {'Off' if not refresh_interval else f'Every {refresh_interval}s'}")
-    if "styled_overview" in globals():
-        st.dataframe(styled_overview, use_container_width=True, hide_index=True, column_config=column_cfg)
+    table = st.session_state.get("arbitrage_table")
+    cfg = st.session_state.get("arbitrage_column_cfg")
+    if table is not None:
+        st.dataframe(table, use_container_width=True, hide_index=True, column_config=cfg)
 
 live_arbitrage_panel()
