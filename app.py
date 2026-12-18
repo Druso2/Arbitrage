@@ -48,6 +48,22 @@ def convert_profit(amount, quote, target_ccy):
     target_rate = fx.get(t, 1.0)
     return usd_val / target_rate if target_rate else usd_val
 
+WITHDRAWAL_FEE_FALLBACK = {"BTC": 0.0002, "ETH": 0.0015, "SOL": 0.01, "USDT": 1.0, "USDC": 1.0}
+
+def net_profit_after_transfer_fees(row):
+    est = float(row.get("Est. profit", 0.0))
+    quote = str(row.get("Quote", "USD")).upper()
+    base = str(row.get("Pair", "")).split("/")[0].upper()
+    explicit_fee = row.get("Withdrawal fee")
+    if explicit_fee is not None and explicit_fee != "":
+        fee_quote = float(explicit_fee)
+    else:
+        fx = get_fx_to_usd() if "get_fx_to_usd" in globals() else FALLBACK_FX_TO_USD
+        base_fee = WITHDRAWAL_FEE_FALLBACK.get(base, 0.0)
+        base_usd = base_fee * fx.get(base, 1.0)
+        fee_quote = convert_profit(base_usd, "USD", quote) if base_usd else 0.0
+    return est - fee_quote
+
 def format_spotlight_summary(top):
     quote = str(top.get("Quote", "")).upper()
     sym = CURRENCY_SYMBOLS.get(quote, "")
@@ -459,7 +475,7 @@ if "scan_rows" in st.session_state:
         ])
 
         with tab_table:
-            filtered = filtered.assign(**{"Profit (GBP)": filtered.apply(lambda r: round(convert_profit(r["Est. profit"], r.get("Quote"), "GBP"), 2), axis=1), "Profit (USD)": filtered.apply(lambda r: round(convert_profit(r["Est. profit"], r.get("Quote"), "USD"), 2), axis=1)})
+            filtered = filtered.assign(**{"Profit (GBP)": filtered.apply(lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "GBP"), 2), axis=1), "Profit (USD)": filtered.apply(lambda r: round(convert_profit(net_profit_after_transfer_fees(r), r.get("Quote"), "USD"), 2), axis=1)})
             overview = filtered[[
                 "Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
                 "Profit (GBP)", "Profit (USD)"
