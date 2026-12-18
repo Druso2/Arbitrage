@@ -18,6 +18,17 @@ def format_profit_badge(row):
 def format_route_icons(row):
     return f"↗ {row.get('Buy on', '')}  ↘ {row.get('Sell on', '')}"
 
+FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08, "BTC": 60000.0}
+
+def convert_profit(amount, quote, target_ccy):
+    q = str(quote or "USD").upper()
+    t = str(target_ccy or "GBP").upper()
+    if q == t:
+        return float(amount)
+    usd_val = float(amount) * FX_TO_USD.get(q, 1.0)
+    target_rate = FX_TO_USD.get(t, 1.0)
+    return usd_val / target_rate if target_rate else usd_val
+
 def format_spotlight_summary(top):
     quote = str(top.get("Quote", "")).upper()
     sym = CURRENCY_SYMBOLS.get(quote, "")
@@ -405,7 +416,7 @@ if "scan_rows" in st.session_state:
 
         f1, f2, f3, f4 = st.columns([1.1, 1.5, 1.8, 1.0])
         quote_filter = f1.selectbox("Currency", ["All"] + sorted(frame["Quote"].unique().tolist()))
-        sort_by = f2.selectbox("Sort by", ["Profit after fees (%)", "Est. profit"])
+        sort_by = f2.selectbox("Sort by", ["Profit (GBP)", "Profit (USD)"])
         pair_query = f3.text_input("Search coin", placeholder="BTC, ETH, SOL…").strip().upper()
         f4.download_button(
             "Download CSV",
@@ -429,9 +440,10 @@ if "scan_rows" in st.session_state:
         ])
 
         with tab_table:
-            overview = filtered.assign(Currency=filtered["Quote"])[[
+            filtered = filtered.assign(**{"Profit (GBP)": filtered.apply(lambda r: round(convert_profit(r["Est. profit"], r.get("Quote"), "GBP"), 2), axis=1), "Profit (USD)": filtered.apply(lambda r: round(convert_profit(r["Est. profit"], r.get("Quote"), "USD"), 2), axis=1)})
+            overview = filtered[[
                 "Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
-                "Est. profit", "Currency", "Profit after fees (%)"
+                "Profit (GBP)", "Profit (USD)"
             ]]
             st.dataframe(
                 overview,
