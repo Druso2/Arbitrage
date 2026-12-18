@@ -3,6 +3,37 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import ccxt
+
+EXCHANGE_IDS = ["kraken", "coinbaseexchange", "okx"]
+DEFAULT_TAKER_FEES = {"kraken": 0.004, "coinbaseexchange": 0.006, "okx": 0.001}
+
+def safe_load_exchange(exchange_id):
+    try:
+        ex_cls = getattr(ccxt, exchange_id)
+        ex = ex_cls({"enableRateLimit": True})
+        ex.load_markets()
+        return ex
+    except Exception:
+        return None
+
+def passes_fee_and_depth(buy_ex, sell_ex, symbol, min_depth_quote=250.0):
+    try:
+        buy_ob = buy_ex.fetch_order_book(symbol, limit=5)
+        sell_ob = sell_ex.fetch_order_book(symbol, limit=5)
+        asks = buy_ob.get("asks") or []
+        bids = sell_ob.get("bids") or []
+        if not asks or not bids:
+            return False, 0.0
+        ask_px, ask_qty = asks[0][0], asks[0][1]
+        bid_px, bid_qty = bids[0][0], bids[0][1]
+        if min(ask_qty * ask_px, bid_qty * bid_px) < min_depth_quote:
+            return False, 0.0
+        buy_fee = DEFAULT_TAKER_FEES.get(buy_ex.id, 0.002)
+        sell_fee = DEFAULT_TAKER_FEES.get(sell_ex.id, 0.002)
+        net_pct = ((bid_px * (1 - sell_fee)) - (ask_px * (1 + buy_fee))) / ask_px
+        return net_pct > 0, net_pct
+    except Exception:
+        return False, 0.0
 import pandas as pd
 import streamlit as st
 
