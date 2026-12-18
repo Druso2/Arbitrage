@@ -276,7 +276,7 @@ def scan(exchange_names, quote_assets, trade_size, fees, min_net_pct, max_pairs)
                         "Profit after fees (%)": net_pct,
                     })
 
-    opportunities.sort(key=lambda row: row["Profit after fees (%)"], reverse=True)
+    opportunities.sort(key=lambda row: row["Est. profit"], reverse=True)
     return opportunities, errors
 
 
