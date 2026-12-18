@@ -73,11 +73,17 @@ def get_fx_to_usd():
         with urllib.request.urlopen(url, timeout=5) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload if isinstance(payload, list) else [payload]
+        gbp_usd = None
+        gbp_eur = None
         for row in rows:
             quote = str(row.get("quote", "")).upper()
-            if quote in ("USD", "EUR") and row.get("rate"):
-                # Frankfurter reports quote units per one GBP.
-                rates[quote] = 1.0 / float(row["rate"])
+            if quote == "USD" and row.get("rate"):
+                gbp_usd = float(row["rate"])
+            elif quote == "EUR" and row.get("rate"):
+                gbp_eur = float(row["rate"])
+        if gbp_usd and gbp_eur:
+            rates["USD"] = gbp_usd
+            rates["EUR"] = gbp_usd / gbp_eur
         rates["GBP"] = 1.0
     except Exception:
         pass
