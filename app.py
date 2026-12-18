@@ -250,6 +250,25 @@ def fetch_book(exchange_id: str, symbol: str):
     return exchange_id, symbol, book
 
 
+def fetch_exchange_books(exchange_id: str, symbols: list[str]):
+    """Fetch one exchange's books sequentially so its rate limiter can work."""
+    results = []
+    errors = []
+    for symbol in symbols:
+        try:
+            _, _, book = fetch_book(exchange_id, symbol)
+            if book.get("asks") and book.get("bids"):
+                results.append((symbol, book))
+        except Exception as exc:
+            errors.append(f"{EXCHANGE_LABELS.get(exchange_id, exchange_id)} {symbol}: {exc}")
+            # Stop hammering an exchange after it starts rate-limiting requests.
+            message = str(exc).lower()
+            if "429" in message or "too many requests" in message or "rate limit" in message:
+                errors.append(f"{EXCHANGE_LABELS.get(exchange_id, exchange_id)}: stopped further requests after rate limiting.")
+                break
+    return exchange_id, results, errors
+
+
 def buy_vwap(asks, quote_budget: float):
     remaining = quote_budget
     base_bought = 0.0
@@ -329,33 +348,39 @@ def scan(exchange_names, quote_assets, trade_size, fees, min_net_pct, max_pairs)
     if not symbols:
         return [], errors + ["No common spot markets found for the selected quote assets."]
 
-    jobs = [(eid, symbol) for eid in market_sets for symbol in symbols if symbol in market_sets[eid]]
     books = {}
-    failed_books = 0
-
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = {pool.submit(fetch_book, eid, symbol): (eid, symbol) for eid, symbol in jobs}
+    exchange_jobs = {
+        eid: [symbol for symbol in symbols if symbol in listed]
+        for eid, listed in market_sets.items()
+    }
+    # One worker per exchange; requests to each exchange are sequential.
+    # This avoids bursts of parallel requests that trigger public API 429 limits.
+    with ThreadPoolExecutor(max_workers=min(4, len(exchange_jobs))) as pool:
+        futures = {
+            pool.submit(fetch_exchange_books, eid, exchange_symbols): eid
+            for eid, exchange_symbols in exchange_jobs.items()
+        }
         progress = st.progress(0, text="Fetching live order books…")
         done = 0
         for future in as_completed(futures):
             done += 1
-            eid, symbol = futures[future]
+            eid = futures[future]
             try:
-                _, _, book = future.result()
-                if book.get("asks") and book.get("bids"):
+                _, exchange_books, exchange_errors = future.result()
+                for symbol, book in exchange_books:
                     books[(eid, symbol)] = book
+                errors.extend(exchange_errors[:15])
+                if len(exchange_errors) > 15:
+                    errors.append(
+                        f"{EXCHANGE_LABELS.get(eid, eid)}: {len(exchange_errors) - 15} further errors omitted."
+                    )
             except Exception as exc:
-                failed_books += 1
-                if failed_books <= 15:
-                    errors.append(f"{EXCHANGE_LABELS.get(eid, eid)} {symbol}: {exc}")
+                errors.append(f"{EXCHANGE_LABELS.get(eid, eid)} order books: {exc}")
             progress.progress(
                 done / max(1, len(futures)),
-                text=f"Fetched {done:,} of {len(futures):,} order books",
+                text=f"Completed {done:,} of {len(futures):,} exchanges",
             )
         progress.empty()
-
-    if failed_books > 15:
-        errors.append(f"{failed_books - 15} additional order-book errors omitted.")
 
     opportunities = []
     for symbol in symbols:
@@ -413,7 +438,7 @@ with st.sidebar:
     selected = st.multiselect(
         "Exchanges",
         list(EXCHANGES),
-        default=["Binance", "Kraken", "Coinbase", "Crypto.com Exchange"],
+        default=["Kraken", "Coinbase", "Crypto.com Exchange"],
     )
     quotes = st.multiselect("Pay with / priced in", QUOTES, default=["USDT", "USD", "GBP"])
     trade_size = st.number_input(
@@ -430,7 +455,7 @@ with st.sidebar:
         value=0.2,
         step=0.05,
     )
-    max_pairs = st.slider("How many coins to check", min_value=10, max_value=250, value=75, step=5)
+    max_pairs = st.slider("How many coins to check", min_value=10, max_value=100, value=30, step=5)
 
     fees = {}
     with st.expander("Trading fees (%)", expanded=False):
