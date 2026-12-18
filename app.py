@@ -18,6 +18,18 @@ def format_profit_badge(row):
 def format_route_icons(row):
     return f"↗ {row.get('Buy on', '')}  ↘ {row.get('Sell on', '')}"
 
+def format_spotlight_summary(top):
+    quote = str(top.get("Quote", "")).upper()
+    sym = CURRENCY_SYMBOLS.get(quote, "")
+    pct = float(top.get("Profit after fees (%)", 0.0))
+    est = float(top.get("Est. profit", 0.0))
+    badge = "🟢" if pct >= 0 else "🔴"
+    return (
+        f"⚡ **{top.get('Pair', '')}**  •  "
+        f"↗ {top.get('Buy on', '')} → ↘ {top.get('Sell on', '')}  •  "
+        f"{badge} {sym}{est:,.2f} {quote} ({pct:+.2f}%)"
+    )
+
 st.set_page_config(
     page_title="Arbitrage Tracking",
     page_icon="📊",
