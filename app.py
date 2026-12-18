@@ -6,6 +6,18 @@ import ccxt
 import pandas as pd
 import streamlit as st
 
+CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€", "USDT": "₮", "USDC": "$", "BTC": "₿"}
+
+def format_profit_badge(row):
+    sym = CURRENCY_SYMBOLS.get(str(row.get("Quote", "")).upper(), "")
+    pct = float(row.get("Profit after fees (%)", 0.0))
+    est = float(row.get("Est. profit", 0.0))
+    icon = "🟢" if pct >= 0 else "🔴"
+    return f"{icon} {sym}{est:,.2f} ({pct:+.2f}%)"
+
+def format_route_icons(row):
+    return f"↗ {row.get('Buy on', '')}  ↘ {row.get('Sell on', '')}"
+
 st.set_page_config(
     page_title="Arbitrage Tracking",
     page_icon="📊",
