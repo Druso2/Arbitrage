@@ -63,6 +63,54 @@ def format_route_icons(row):
 import urllib.request
 import json
 
+def send_telegram_message(message):
+    """Send a Telegram message only when explicitly requested by the user."""
+    try:
+        token = st.secrets["TELEGRAM_BOT_TOKEN"]
+        chat_id = st.secrets["TELEGRAM_CHAT_ID"]
+    except (KeyError, FileNotFoundError):
+        st.error("Telegram is not configured. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Streamlit Secrets.")
+        return False
+    payload = json.dumps({"chat_id": chat_id, "text": message}).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        return result.get("ok") is True
+    except Exception as exc:
+        st.error(f"Telegram message failed ({type(exc).__name__}).")
+        return False
+
+
+def send_telegram_opportunity_alerts(rows, threshold_pct):
+    """Send one concise message for each qualifying row in the current manual scan."""
+    qualifying = [
+        row for row in rows
+        if float(row.get("Profit after fees (%)", 0) or 0) >= threshold_pct
+        and float(row.get("Est. profit", 0) or 0) > 0
+    ]
+    sent = 0
+    for row in qualifying:
+        message = (
+            "ARBITRAGE HUNTER — PRICE GAP (ESTIMATE ONLY)\\n"
+            f"Pair: {row.get('Pair', '')}\\n"
+            f"Buy: {row.get('Buy on', '')}\\n"
+            f"Sell: {row.get('Sell on', '')}\\n"
+            f"Estimated profit: {float(row.get('Est. profit', 0)):.4f} {row.get('Quote', '')} "
+            f"({float(row.get('Profit after fees (%)', 0)):+.3f}%)\\n"
+            "Transfer, network and account-specific costs are not included. "
+            "Check live prices and balances before acting."
+        )
+        if send_telegram_message(message):
+            sent += 1
+    return sent
+
+
 FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08}
 
 @st.cache_data(ttl=300)
@@ -481,6 +529,23 @@ with st.sidebar:
 
     run_scan = st.button("Find price gaps", type="primary", use_container_width=True)
 
+    st.divider()
+    st.subheader("Telegram alerts")
+    telegram_enabled = st.checkbox(
+        "Send Telegram alerts for this scan only",
+        value=False,
+        help="Alerts are sent only after you manually click Find price gaps. No background monitoring.",
+    )
+    telegram_threshold = st.number_input(
+        "Alert when estimated profit is at least (%)",
+        min_value=0.0,
+        max_value=20.0,
+        value=0.50,
+        step=0.05,
+        disabled=not telegram_enabled,
+    )
+    test_telegram = st.button("Send test Telegram message", disabled=not telegram_enabled, use_container_width=True)
+
 with st.expander("What is and isn't included", expanded=False):
     st.write(
         "Includes visible order-book depth and your configured trading-fee estimates. "
@@ -489,6 +554,10 @@ with st.expander("What is and isn't included", expanded=False):
         "Check transfer costs and available balances before treating an opportunity as executable."
     )
 
+if test_telegram:
+    if send_telegram_message("Arbitrage Hunter test message. Telegram alerts are enabled only when you manually request them from the dashboard."):
+        st.success("Test Telegram message sent.")
+    
 if len(selected) < 2:
     st.warning("Select at least two exchanges in **Search settings**.")
 elif run_scan:
@@ -499,6 +568,17 @@ elif run_scan:
     st.session_state["scan_errors"] = errors
     st.session_state["scan_time"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     st.session_state["scan_duration"] = time.time() - started
+
+    if telegram_enabled:
+        sent = send_telegram_opportunity_alerts(rows, telegram_threshold)
+        if sent:
+            st.success(f"Sent {sent} Telegram alert(s) for this scan.")
+        elif not rows or not any(
+            float(row.get("Profit after fees (%)", 0) or 0) >= telegram_threshold
+            and float(row.get("Est. profit", 0) or 0) > 0
+            for row in rows
+        ):
+            st.info("No opportunities met your Telegram alert threshold in this scan.")
 
 if "scan_rows" in st.session_state:
     rows = st.session_state["scan_rows"]
