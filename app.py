@@ -88,28 +88,35 @@ def send_telegram_message(message):
 
 
 def send_telegram_opportunity_alerts(rows, threshold_pct):
-    """Send one concise message for each qualifying row in the current manual scan."""
-    qualifying = [
-        row for row in rows
-        if float(row.get("Profit after fees (%)", 0) or 0) >= threshold_pct
-        and float(row.get("Est. profit", 0) or 0) > 0
-    ]
-    sent = 0
-    for row in qualifying:
-        message = (
-            "ARBITRAGE HUNTER — PRICE GAP (ESTIMATE ONLY)\\n"
-            f"Pair: {row.get('Pair', '')}\\n"
-            f"Buy: {row.get('Buy on', '')}\\n"
-            f"Sell: {row.get('Sell on', '')}\\n"
-            f"Estimated profit: {float(row.get('Est. profit', 0)):.4f} {row.get('Quote', '')} "
-            f"({float(row.get('Profit after fees (%)', 0)):+.3f}%)\\n"
-            "Transfer, network and account-specific costs are not included. "
-            "Check live prices and balances before acting."
-        )
-        if send_telegram_message(message):
-            sent += 1
-    return sent
+    """Send one digest for qualifying rows in the current manual scan."""
+    qualifying = []
+    for row in rows:
+        try:
+            pct = float(row.get("Profit after fees (%)", 0) or 0)
+            profit = float(row.get("Est. profit", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if pct >= threshold_pct and profit > 0:
+            qualifying.append((row, pct, profit))
 
+    if not qualifying:
+        return 0
+
+    lines = [
+        "ARBITRAGE HUNTER — MANUAL SCAN SUMMARY",
+        f"{len(qualifying)} estimated opportunity(ies) met your {threshold_pct:.2f}% alert threshold.",
+        "",
+    ]
+    for row, pct, profit in qualifying[:10]:
+        lines.extend([
+            f"{row.get('Pair', '')}: Buy {row.get('Buy on', '')} → Sell {row.get('Sell on', '')}",
+            f"Estimated profit: {profit:.4f} {row.get('Quote', '')} ({pct:+.3f}%)",
+            "",
+        ])
+    if len(qualifying) > 10:
+        lines.append(f"Plus {len(qualifying) - 10} more qualifying opportunities in the dashboard.")
+    lines.append("Estimate only. Transfer, network and account-specific costs are not included.")
+    return 1 if send_telegram_message("\n".join(lines)) else 0
 
 FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08}
 
