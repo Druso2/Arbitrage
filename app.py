@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import ccxt
 
 EXCHANGE_IDS = ["kraken", "coinbaseexchange", "okx"]
-DEFAULT_TAKER_FEES = {"kraken": 0.004, "coinbaseexchange": 0.006, "okx": 0.001}
+DEFAULT_TAKER_FEES = {"kraken": 0.008, "coinbaseexchange": 0.005, "cryptocom": 0.005}
 
 def safe_load_exchange(exchange_id):
     try:
@@ -222,6 +222,14 @@ EXCHANGES = {
 }
 EXCHANGE_LABELS = {v: k for k, v in EXCHANGES.items()}
 QUOTES = ["USDT", "USDC", "USD", "GBP", "EUR"]
+
+# Conservative entry-level taker-fee assumptions for the main UK venues.
+# Users must replace these with the exact rates shown in their own accounts.
+DEFAULT_TAKER_FEES_PERCENT = {
+    "kraken": 0.80,
+    "coinbaseexchange": 0.50,
+    "cryptocom": 0.50,
+}
 
 
 @st.cache_resource
@@ -458,16 +466,17 @@ with st.sidebar:
     max_pairs = st.slider("How many coins to check", min_value=10, max_value=100, value=30, step=5)
 
     fees = {}
-    with st.expander("Trading fees (%)", expanded=False):
+    with st.expander("Trading fees (%)", expanded=True):
+        st.caption("Defaults are conservative entry-level taker-fee estimates, not verified account rates. Check your own fee pages and edit these values if your tier differs.")
         for label in selected:
             eid = EXCHANGES[label]
             fees[eid] = st.number_input(
                 label,
                 min_value=0.0,
                 max_value=2.0,
-                value=0.1,
+                value=DEFAULT_TAKER_FEES_PERCENT.get(eid, 0.50),
                 step=0.01,
-                key=f"fee_{eid}",
+                key=f"fee_{eid}_v2",
             )
 
     run_scan = st.button("Find price gaps", type="primary", use_container_width=True)
