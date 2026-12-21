@@ -426,21 +426,21 @@ st.markdown(
       .app-header { display:flex; justify-content:space-between; align-items:flex-start;
         gap:1rem; padding-bottom:1rem; border-bottom:1px solid rgba(148,163,184,.18);
         margin-bottom:1.15rem; }
-      .app-eyebrow { font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; opacity:.65; }
+      .app-eyebrow { font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; color:#475569; font-weight:650; }
       .app-title { font-size:1.9rem; font-weight:750; letter-spacing:-.03em; margin:0; line-height:1.15; }
-      .app-subtitle { margin:.3rem 0 0; font-size:.92rem; opacity:.78; max-width:44rem; }
+      .app-subtitle { margin:.3rem 0 0; font-size:.92rem; color:#334155; max-width:44rem; }
       .status-pill { white-space:nowrap; margin-top:.35rem; padding:.35rem .75rem;
         border-radius:999px; font-size:.78rem; font-weight:600;
-        border:1px solid rgba(34,197,94,.35); background:rgba(34,197,94,.12); }
+        border:1px solid rgba(21,128,61,.45); background:rgba(34,197,94,.14); color:#166534; }
       .spotlight-card { padding:1rem 1.25rem; border-radius:14px; margin:.5rem 0 1.15rem; }
       .spotlight-good { border:1px solid rgba(34,197,94,.35);
         background:linear-gradient(90deg, rgba(34,197,94,.12), rgba(148,163,184,.05)); }
       .spotlight-bad { border:1px solid rgba(239,68,68,.35);
         background:linear-gradient(90deg, rgba(239,68,68,.10), rgba(148,163,184,.05)); }
       .spotlight-label { font-size:.75rem; text-transform:uppercase; letter-spacing:.06em;
-        opacity:.75; margin-bottom:.25rem; }
+        color:#475569; font-weight:650; margin-bottom:.25rem; }
       .spotlight-main { font-size:1.15rem; font-weight:700; }
-      [data-testid="stMetric"] { background:rgba(148,163,184,.07);
+      [data-testid="stMetric"] { background:#ffffff;
         border:1px solid rgba(148,163,184,.18); padding:.95rem 1.1rem; border-radius:14px; }
       div.stButton > button[kind="primary"] { min-height:2.9rem; border-radius:10px; font-weight:650; }
     </style>
@@ -724,7 +724,7 @@ else:
             label = "Best profitable route right now"
         else:
             label = "Closest route — still a loss after fees"
-        colour = "#22c55e" if good else "#ef4444"
+        colour = "#15803d" if good else "#b91c1c"
         st.markdown(
             f"""
             <div class="spotlight-card {'spotlight-good' if good else 'spotlight-bad'}">
@@ -735,7 +735,7 @@ else:
                   {format_money(best["Profit (GBP)"], "GBP")} ({format_pct(best["Profit after fees (%)"])})
                 </span>
               </div>
-              {f'<div style="margin-top:.35rem;font-size:.88rem;opacity:.85;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing {format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}.</div>' if scan_pre_funded else ''}
+              {f'<div style="margin-top:.35rem;font-size:.88rem;color:#334155;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing {format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}.</div>' if scan_pre_funded else ''}
             </div>
             """,
             unsafe_allow_html=True,
