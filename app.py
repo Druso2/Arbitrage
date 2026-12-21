@@ -34,6 +34,9 @@ from arbitrage_logic import (
     make_history_entry,
     parse_currency_info,
     passes_depth_filter,
+    profit_colour,
+    profit_sign,
+    profit_style,
     route_profit,
     summarise_currency_info,
 )
@@ -542,6 +545,19 @@ st.markdown(
         background:linear-gradient(90deg, rgba(34,197,94,.12), rgba(148,163,184,.05)); }
       .spotlight-bad { border:1px solid rgba(239,68,68,.35);
         background:linear-gradient(90deg, rgba(239,68,68,.10), rgba(148,163,184,.05)); }
+      .spotlight-neutral { border:1px solid rgba(100,116,139,.35);
+        background:linear-gradient(90deg, rgba(100,116,139,.10), rgba(148,163,184,.05)); }
+      .profit-pos { color:#14532d; background:#dcfce7; font-weight:700;
+        border-radius:6px; padding:.05rem .4rem; }
+      .profit-neg { color:#7f1d1d; background:#fee2e2; font-weight:700;
+        border-radius:6px; padding:.05rem .4rem; }
+      .profit-neutral { color:#334155; background:#f1f5f9; font-weight:700;
+        border-radius:6px; padding:.05rem .4rem; }
+      .metric-card { background:#ffffff; border:1px solid rgba(148,163,184,.18);
+        padding:.95rem 1.1rem; border-radius:14px; }
+      .metric-label { font-size:.82rem; color:#475569; overflow-wrap:anywhere; }
+      .metric-value { font-size:clamp(1.05rem,3.5vw,1.6rem); font-weight:650;
+        overflow-wrap:anywhere; margin-top:.15rem; }
       .spotlight-label { font-size:.75rem; text-transform:uppercase; letter-spacing:.06em;
         color:#475569; font-weight:650; margin-bottom:.25rem; }
       .spotlight-main { font-size:clamp(1rem,3.5vw,1.15rem); font-weight:700; overflow-wrap:anywhere; }
@@ -794,9 +810,28 @@ if refresh_sec > 0 and "scan_result" in st.session_state:
     _auto_refresh_tick()
 
 
+PROFIT_COLUMNS = ["Profit (GBP)", "Profit (USD)", "Est. profit",
+                  "Profit after fees (%)", "Profit after rebalancing (GBP)",
+                  "Best profit (GBP)", "Best profit (%)"]
+
+
+def styled_profit_frame(frame, columns):
+    """Frame with profit cells coloured: green positive, red negative,
+    muted zero. Signs stay in the number formats, so colour is a bonus
+    signal, never the only one."""
+    view = frame.reindex(columns=columns)
+    profit_cols = [c for c in columns if c in PROFIT_COLUMNS]
+    if not profit_cols or view.empty:
+        return view
+    try:
+        return view.style.map(profit_style, subset=profit_cols)
+    except Exception:
+        return view  # colour is cosmetic; never break the table for it
+
+
 def show_table(frame, columns):
     st.dataframe(
-        frame.reindex(columns=columns),
+        styled_profit_frame(frame, columns),
         column_config={
             "Pair": st.column_config.TextColumn(width=95),
             "Route": st.column_config.TextColumn("Buy → Sell", width=180),
@@ -804,9 +839,9 @@ def show_table(frame, columns):
             "Sell on": st.column_config.TextColumn("Sell on", width=110),
             "Avg. buy price": st.column_config.NumberColumn("Avg buy", format="%.8g", width=95),
             "Avg. sell price": st.column_config.NumberColumn("Avg sell", format="%.8g", width=95),
-            "Profit (GBP)": st.column_config.NumberColumn("Profit (£)", format="£%.2f", width=85),
-            "Profit (USD)": st.column_config.NumberColumn("Profit ($)", format="$%.2f", width=85),
-            "Est. profit": st.column_config.NumberColumn("Est. profit", format="%.4f", width=85),
+            "Profit (GBP)": st.column_config.NumberColumn("Profit (£)", format="%+£.2f", width=85),
+            "Profit (USD)": st.column_config.NumberColumn("Profit ($)", format="%+$.2f", width=85),
+            "Est. profit": st.column_config.NumberColumn("Est. profit", format="%+.4f", width=85),
             "Profit after fees (%)": st.column_config.NumberColumn("Profit %", format="%+.3f%%", width=85),
             "Depth cover (× trade)": st.column_config.NumberColumn(
                 "Depth ×", format="%.1f×", width=70,
@@ -815,7 +850,7 @@ def show_table(frame, columns):
                 "Rebalancing (£)", format="£%.2f", width=95,
                 help="Pre-funded mode only: estimated cost to rebalance balances later. Not subtracted from profit."),
             "Profit after rebalancing (GBP)": st.column_config.NumberColumn(
-                "After rebalancing (£)", format="£%.2f", width=110),
+                "After rebalancing (£)", format="%+£.2f", width=110),
         },
         width="stretch", hide_index=True,
         height=min(580, 38 * (len(frame) + 1)),
@@ -843,7 +878,14 @@ else:
 
     m1, m2, m3, m4 = st.columns(4, gap="medium")
     m1.metric("Profitable gaps", f"{len(gaps):,}")
-    m2.metric("Best route", format_pct(best.get("Profit after fees (%)")) if best else "—")
+    _best_pct = best.get("Profit after fees (%)") if best else None
+    _cls = {"positive": "profit-pos", "negative": "profit-neg"}.get(
+        profit_sign(_best_pct), "profit-neutral")
+    m2.markdown(
+        f'<div class="metric-card"><div class="metric-label">Best route</div>'
+        f'<div class="metric-value"><span class="{_cls}">'
+        f'{format_pct(_best_pct) if best else "—"}</span></div></div>',
+        unsafe_allow_html=True)
     m3.metric("Scan time", f"{_finite_number(st.session_state.get('scan_duration', 0)):.1f}s")
     m4.metric("Updated (UTC)", st.session_state.get("scan_time", "—"))
 
@@ -857,20 +899,27 @@ else:
                      "minimum, so not counted as a gap")
         elif good:
             label = "Best profitable route right now"
+        elif profit_sign(best.get("Profit after fees (%)")) == "neutral":
+            label = "Closest route — exactly break-even after fees"
         else:
             label = "Closest route — still a loss after fees"
-        colour = "#15803d" if good else "#b91c1c"
+        colour = profit_colour(best.get("Profit after fees (%)"))
+        _sign = profit_sign(best.get("Profit after fees (%)"))
+        _spot = {"positive": "spotlight-good", "negative": "spotlight-bad"}.get(
+            _sign, "spotlight-neutral")
+        _pcls = {"positive": "profit-pos", "negative": "profit-neg"}.get(
+            _sign, "profit-neutral")
         st.markdown(
             f"""
-            <div class="spotlight-card {'spotlight-good' if good else 'spotlight-bad'}">
+            <div class="spotlight-card {_spot}">
               <div class="spotlight-label">{label}</div>
               <div class="spotlight-main">
                 {html.escape(str(best.get("Pair", "")))} · Buy on {html.escape(str(best.get("Buy on", "")))} → Sell on {html.escape(str(best.get("Sell on", "")))}
-                <span style="margin-left:.65rem;color:{colour};">
+                <span class="{_pcls}" style="margin-left:.65rem;">
                   {format_money(best.get("Profit (GBP)"), "GBP")} ({format_pct(best.get("Profit after fees (%)"))})
                 </span>
               </div>
-              {f'<div style="margin-top:.35rem;font-size:.88rem;color:#334155;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing {format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}.</div>' if scan_pre_funded else ''}
+              {f'<div style="margin-top:.35rem;font-size:.88rem;color:#334155;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing <span class="{'profit-pos' if profit_sign(best.get('Profit after rebalancing (GBP)', 0)) == 'positive' else 'profit-neg' if profit_sign(best.get('Profit after rebalancing (GBP)', 0)) == 'negative' else 'profit-neutral'}">{format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}</span>.</div>' if scan_pre_funded else ''}
             </div>
             """,
             unsafe_allow_html=True,
@@ -964,7 +1013,21 @@ else:
                     chart_df["Pair"] + " "
                     + chart_df["Buy on"].replace(_short) + "→"
                     + chart_df["Sell on"].replace(_short))
-                st.bar_chart(chart_df.set_index("Route")["Profit after fees (%)"])
+                try:
+                    import altair as alt
+                    _chart = alt.Chart(chart_df).mark_bar().encode(
+                        x=alt.X("Profit after fees (%):Q", title="Profit %"),
+                        y=alt.Y("Route:N", sort="-x", title=None),
+                        color=alt.condition(
+                            alt.datum["Profit after fees (%)"] > 0,
+                            alt.value("#16a34a"),
+                            alt.condition(
+                                alt.datum["Profit after fees (%)"] < 0,
+                                alt.value("#dc2626"), alt.value("#64748b"))),
+                        tooltip=["Route", "Profit after fees (%)"])
+                    st.altair_chart(_chart, width="stretch")
+                except Exception:
+                    st.bar_chart(chart_df.set_index("Route")["Profit after fees (%)"])
                 st.caption("Top 20 routes by profit % after fees. Negative bars lose money.")
             else:
                 st.info("No rows match your current filters.")
@@ -1070,12 +1133,17 @@ else:
     h1.metric("Scans", f"{_stats['scans']:,}")
     h2.metric("Scans with a profitable gap",
               f"{_stats['share_with_profitable_gap_pct']:.1f}%")
-    h3.metric("Best best-route profit",
-              format_money(_stats["best_profit_gbp"], "GBP")
-              if _stats["best_profit_gbp"] is not None else "—")
-    h4.metric("Average best-route profit",
-              format_money(_stats["average_best_profit_gbp"], "GBP")
-              if _stats["average_best_profit_gbp"] is not None else "—")
+    for _col, _label, _val in (
+            (h3, "Best best-route profit", _stats["best_profit_gbp"]),
+            (h4, "Average best-route profit",
+             _stats["average_best_profit_gbp"])):
+        _hcls = {"positive": "profit-pos", "negative": "profit-neg"}.get(
+            profit_sign(_val), "profit-neutral")
+        _col.markdown(
+            f'<div class="metric-card"><div class="metric-label">{_label}</div>'
+            f'<div class="metric-value"><span class="{_hcls}">'
+            f'{format_money(_val, "GBP") if _val is not None else "—"}'
+            f'</span></div></div>', unsafe_allow_html=True)
     if _stats["most_frequent_combo"]:
         st.caption(f"Most frequent best combo: {_stats['most_frequent_combo']}")
     _history_frame = pd.DataFrame(_history)
@@ -1085,7 +1153,8 @@ else:
                                  "Best profit (GBP)", "Best profit (%)"]
                      if c in _history_frame.columns]
     st.dataframe(
-        _history_frame[_history_cols], width="stretch", hide_index=True,
+        styled_profit_frame(_history_frame, _history_cols),
+        width="stretch", hide_index=True,
         height=min(420, 38 * (len(_history_frame) + 1)),
         column_config={
             "Timestamp (UTC)": st.column_config.TextColumn("Time (UTC)", width="medium"),
@@ -1093,7 +1162,7 @@ else:
             "Profitable routes": st.column_config.NumberColumn("Profitable", width="small"),
             "Best pair": st.column_config.TextColumn(width="small"),
             "Best route": st.column_config.TextColumn(width="medium"),
-            "Best profit (GBP)": st.column_config.NumberColumn("Best (£)", format="£%.2f", width="small"),
+            "Best profit (GBP)": st.column_config.NumberColumn("Best (£)", format="%+£.2f", width="small"),
             "Best profit (%)": st.column_config.NumberColumn("Best %", format="%+.3f%%", width="small"),
         })
     with st.expander("Settings used for each scan"):

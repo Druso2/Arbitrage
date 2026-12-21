@@ -120,8 +120,37 @@ def format_money(amount, currency) -> str:
     if value is None:
         return "—"
     sym = CURRENCY_SYMBOLS.get(str(currency).upper(), "")
-    sign = "-" if value < 0 else ""
+    sign = "-" if value < 0 else "+"
     return f"{sign}{sym}{abs(value):,.2f}"
+
+
+# Profit colours: sign is always shown too, so colour is never the only
+# signal. Dark text on a pale tint keeps contrast on light AND dark themes.
+PROFIT_STYLES = {
+    "positive": "color:#14532d;background-color:#dcfce7;font-weight:700",
+    "negative": "color:#7f1d1d;background-color:#fee2e2;font-weight:700",
+    "neutral": "color:#334155;background-color:#f1f5f9;font-weight:700",
+}
+PROFIT_COLOURS = {"positive": "#15803d", "negative": "#b91c1c",
+                  "neutral": "#475569"}
+
+
+def profit_sign(value) -> str:
+    """'positive' / 'negative' / 'neutral' (zero, missing or non-finite)."""
+    number = _finite_float(value)
+    if number is None or number == 0:
+        return "neutral"
+    return "positive" if number > 0 else "negative"
+
+
+def profit_colour(value) -> str:
+    """Text colour for a profit value: green up, red down, muted zero."""
+    return PROFIT_COLOURS[profit_sign(value)]
+
+
+def profit_style(value) -> str:
+    """CSS cell style for a profit value (pandas Styler / inline style)."""
+    return PROFIT_STYLES[profit_sign(value)]
 
 
 def is_profitable(row) -> bool:
