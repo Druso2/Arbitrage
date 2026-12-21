@@ -515,19 +515,19 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
 
 # ------------------------------------------------------------------------ UI
 st.set_page_config(page_title="Arbitrage Hunt", page_icon="📊", layout="wide",
-                   initial_sidebar_state="expanded")
+                   initial_sidebar_state="auto")
 st.markdown(
     """
     <style>
-      .block-container { padding-top: 2.6rem; padding-bottom: 3rem; max-width: 1440px; }
-      [data-testid="stSidebar"] { border-right: 1px solid rgba(148,163,184,.18); }
-      .app-header { display:flex; justify-content:space-between; align-items:flex-start;
+      .block-container { padding: 2.6rem 1rem 3rem; max-width: 1200px; }
+      [data-testid="stSidebar"] { border-right: 1px solid rgba(148,163,184,.18); min-width:260px; max-width:88vw; }
+      .app-header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start;
         gap:1rem; padding-bottom:1rem; border-bottom:1px solid rgba(148,163,184,.18);
         margin-bottom:1.15rem; }
       .app-eyebrow { font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; color:#475569; font-weight:650; }
-      .app-title { font-size:1.9rem; font-weight:750; letter-spacing:-.03em; margin:0; line-height:1.15; }
+      .app-title { font-size:clamp(1.45rem,5vw,1.9rem); overflow-wrap:anywhere; font-weight:750; letter-spacing:-.03em; margin:0; line-height:1.15; }
       .app-subtitle { margin:.3rem 0 0; font-size:.92rem; color:#334155; max-width:44rem; }
-      .status-pill { white-space:nowrap; margin-top:.35rem; padding:.35rem .75rem;
+      .status-pill { white-space:normal; overflow-wrap:anywhere; margin-top:.35rem; padding:.35rem .75rem;
         border-radius:999px; font-size:.78rem; font-weight:600;
         border:1px solid rgba(21,128,61,.45); background:rgba(34,197,94,.14); color:#166534; }
       .spotlight-card { padding:1rem 1.25rem; border-radius:14px; margin:.5rem 0 1.15rem; }
@@ -537,10 +537,22 @@ st.markdown(
         background:linear-gradient(90deg, rgba(239,68,68,.10), rgba(148,163,184,.05)); }
       .spotlight-label { font-size:.75rem; text-transform:uppercase; letter-spacing:.06em;
         color:#475569; font-weight:650; margin-bottom:.25rem; }
-      .spotlight-main { font-size:1.15rem; font-weight:700; }
+      .spotlight-main { font-size:clamp(1rem,3.5vw,1.15rem); font-weight:700; overflow-wrap:anywhere; }
       [data-testid="stMetric"] { background:#ffffff;
         border:1px solid rgba(148,163,184,.18); padding:.95rem 1.1rem; border-radius:14px; }
       div.stButton > button[kind="primary"] { min-height:2.9rem; border-radius:10px; font-weight:650; }
+      /* Fit the screen: columns wrap instead of squeezing/sliding */
+      [data-testid="stHorizontalBlock"] { flex-wrap:wrap; }
+      [data-testid="stColumn"] { flex:1 1 150px; min-width:140px; }
+      [data-testid="stMetricValue"] { font-size:clamp(1.05rem,3.5vw,1.6rem); overflow-wrap:anywhere; }
+      [data-testid="stMetricLabel"] { overflow-wrap:anywhere; }
+      [data-testid="stDataFrame"], [data-testid="stDataFrame"] > div { max-width:100%; }
+      [data-baseweb="tab-list"] { flex-wrap:wrap; }
+      @media (max-width:640px) {
+        .block-container { padding-left:.65rem; padding-right:.65rem; }
+        [data-testid="stColumn"] { flex-basis:42%; }
+        [data-testid="stMetric"] { padding:.7rem .8rem; }
+      }
     </style>
     <div class="app-header">
       <div>
@@ -779,20 +791,24 @@ def show_table(frame, columns):
     st.dataframe(
         frame.reindex(columns=columns),
         column_config={
-            "Avg. buy price": st.column_config.NumberColumn(format="%.8g"),
-            "Avg. sell price": st.column_config.NumberColumn(format="%.8g"),
-            "Profit (GBP)": st.column_config.NumberColumn("Profit (£)", format="£%.2f"),
-            "Profit (USD)": st.column_config.NumberColumn("Profit ($)", format="$%.2f"),
-            "Est. profit": st.column_config.NumberColumn("Est. profit (quote ccy)", format="%.4f"),
-            "Profit after fees (%)": st.column_config.NumberColumn(format="%+.3f%%"),
+            "Pair": st.column_config.TextColumn(width=95),
+            "Route": st.column_config.TextColumn("Buy → Sell", width=180),
+            "Buy on": st.column_config.TextColumn("Buy on", width=110),
+            "Sell on": st.column_config.TextColumn("Sell on", width=110),
+            "Avg. buy price": st.column_config.NumberColumn("Avg buy", format="%.8g", width=95),
+            "Avg. sell price": st.column_config.NumberColumn("Avg sell", format="%.8g", width=95),
+            "Profit (GBP)": st.column_config.NumberColumn("Profit (£)", format="£%.2f", width=85),
+            "Profit (USD)": st.column_config.NumberColumn("Profit ($)", format="$%.2f", width=85),
+            "Est. profit": st.column_config.NumberColumn("Est. profit", format="%.4f", width=85),
+            "Profit after fees (%)": st.column_config.NumberColumn("Profit %", format="%+.3f%%", width=85),
             "Depth cover (× trade)": st.column_config.NumberColumn(
-                format="%.1f×",
+                "Depth ×", format="%.1f×", width=70,
                 help="Visible book depth on the thinner side, as a multiple of your trade size. Below 1× means the book cannot fill your trade."),
             "Rebalancing cost est. (GBP)": st.column_config.NumberColumn(
-                "Rebalancing est. (£)", format="£%.2f",
+                "Rebalancing (£)", format="£%.2f", width=95,
                 help="Pre-funded mode only: estimated cost to rebalance balances later. Not subtracted from profit."),
             "Profit after rebalancing (GBP)": st.column_config.NumberColumn(
-                "Profit after rebalancing (£)", format="£%.2f"),
+                "After rebalancing (£)", format="£%.2f", width=110),
         },
         width="stretch", hide_index=True,
         height=min(580, 38 * (len(frame) + 1)),
@@ -884,12 +900,17 @@ else:
 
         gaps_frame = apply_filters(pd.DataFrame(gaps)) if gaps else pd.DataFrame()
         near_frame = apply_filters(pd.DataFrame(near)) if near else pd.DataFrame()
-        overview_cols = ["Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
-                         "Profit (GBP)", "Profit (USD)", "Profit after fees (%)",
-                         "Depth cover (× trade)"]
+        _short_names = {"Crypto.com Exchange": "Crypto.com"}
+        for _f in (gaps_frame, near_frame):
+            if not _f.empty:
+                _f["Route"] = (_f["Buy on"].replace(_short_names) + " → "
+                               + _f["Sell on"].replace(_short_names))
+        # Essential columns only so the table fits without sideways
+        # scrolling; average prices and USD profit are in Full details.
+        overview_cols = ["Pair", "Route", "Profit (GBP)",
+                         "Profit after fees (%)", "Depth cover (× trade)"]
         if scan_pre_funded:
-            overview_cols += ["Rebalancing cost est. (GBP)",
-                              "Profit after rebalancing (GBP)"]
+            overview_cols += ["Profit after rebalancing (GBP)"]
 
         tab_gaps, tab_chart, tab_details = st.tabs(
             ["Price gaps", "Biggest gaps chart", "Full calculation details"])
@@ -931,8 +952,11 @@ else:
             chart_source = apply_filters(frame).head(20)
             if not chart_source.empty:
                 chart_df = chart_source.copy()
-                chart_df["Route"] = (chart_df["Pair"] + " " + chart_df["Buy on"]
-                                     + "→" + chart_df["Sell on"])
+                _short = {"Crypto.com Exchange": "Crypto.com"}
+                chart_df["Route"] = (
+                    chart_df["Pair"] + " "
+                    + chart_df["Buy on"].replace(_short) + "→"
+                    + chart_df["Sell on"].replace(_short))
                 st.bar_chart(chart_df.set_index("Route")["Profit after fees (%)"])
                 st.caption("Top 20 routes by profit % after fees. Negative bars lose money.")
             else:
@@ -941,10 +965,17 @@ else:
         with tab_details:
             detail_source = apply_filters(frame)
             if not detail_source.empty:
+                st.caption("Route and average prices")
                 show_table(detail_source, [
-                    "Pair", "Buy on", "Sell on", "Size (base)",
-                    "Total cost (with fees)", "Money back (after fees)",
-                    "Est. profit", "Quote", "Profit (GBP)", "Profit (USD)",
+                    "Pair", "Buy on", "Sell on", "Avg. buy price",
+                    "Avg. sell price", "Size (base)", "Quote"])
+                st.caption("Money in and money back")
+                show_table(detail_source, [
+                    "Pair", "Total cost (with fees)",
+                    "Money back (after fees)", "Est. profit", "Quote"])
+                st.caption("Profit and depth")
+                show_table(detail_source, [
+                    "Pair", "Profit (GBP)", "Profit (USD)",
                     "Profit after fees (%)", "Depth cover (× trade)",
                     "Rebalancing cost est. (GBP)",
                     "Profit after rebalancing (GBP)"])
@@ -953,18 +984,26 @@ else:
 
     with st.expander("Exchange status & pairs scanned"):
         if result["statuses"]:
-            st.dataframe(pd.DataFrame(result["statuses"]),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                pd.DataFrame(result["statuses"]), width="stretch",
+                hide_index=True,
+                column_config={
+                    "Exchange": st.column_config.TextColumn(width="medium"),
+                    "Pairs requested": st.column_config.NumberColumn("Pairs", width="small"),
+                    "Books fetched": st.column_config.NumberColumn("Books", width="small"),
+                    "Failed": st.column_config.NumberColumn(width="small"),
+                    "Seconds": st.column_config.NumberColumn(width="small"),
+                })
         st.caption(f"FX conversion source: {result['fx_source']}. "
                    "Stablecoins (USDT/USDC) are treated as $1.")
         if result["symbols"]:
             st.write(f"**{len(result['symbols'])} pairs scanned:**")
-            st.text(", ".join(result["symbols"]))
+            st.write(", ".join(result["symbols"]))
 
     if errors:
         with st.expander(f"Connection issues ({len(errors)})"):
             for error in errors:
-                st.text(error)
+                st.code(str(error), wrap_lines=True)
 
 
 # ------------------------------------------------- withdrawal / network info
@@ -994,8 +1033,17 @@ if "scan_result" in st.session_state and st.session_state["scan_result"]["rows"]
                     })
             st.session_state["withdrawal_info"] = info_rows
         if st.session_state.get("withdrawal_info"):
-            st.dataframe(pd.DataFrame(st.session_state["withdrawal_info"]),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                pd.DataFrame(st.session_state["withdrawal_info"]),
+                width="stretch", hide_index=True,
+                column_config={
+                    "Pair": st.column_config.TextColumn(width="small"),
+                    "Withdraw from (buy exchange)": st.column_config.TextColumn(
+                        "Withdraw from", width="medium"),
+                    "Coin": st.column_config.TextColumn(width="small"),
+                    "Withdrawal / network info": st.column_config.TextColumn(
+                        "Withdrawal / network info", width="large"),
+                })
 
 # ------------------------------------------------------------ scan history
 st.divider()
@@ -1011,7 +1059,7 @@ if not _history:
             "appear here with its settings and best route.")
 else:
     _stats = history_stats(_history)
-    h1, h2, h3, h4, h5 = st.columns(5, gap="medium")
+    h1, h2, h3, h4 = st.columns(4, gap="medium")
     h1.metric("Scans", f"{_stats['scans']:,}")
     h2.metric("Scans with a profitable gap",
               f"{_stats['share_with_profitable_gap_pct']:.1f}%")
@@ -1021,11 +1069,30 @@ else:
     h4.metric("Average best-route profit",
               format_money(_stats["average_best_profit_gbp"], "GBP")
               if _stats["average_best_profit_gbp"] is not None else "—")
-    h5.metric("Most frequent best combo",
-              _stats["most_frequent_combo"] or "—")
+    if _stats["most_frequent_combo"]:
+        st.caption(f"Most frequent best combo: {_stats['most_frequent_combo']}")
     _history_frame = pd.DataFrame(_history)
-    st.dataframe(_history_frame, width="stretch", hide_index=True,
-                 height=min(420, 38 * (len(_history_frame) + 1)))
+    _history_cols = [c for c in ["Scan #", "Timestamp (UTC)",
+                                 "Routes evaluated", "Profitable routes",
+                                 "Best pair", "Best route",
+                                 "Best profit (GBP)", "Best profit (%)"]
+                     if c in _history_frame.columns]
+    st.dataframe(
+        _history_frame[_history_cols], width="stretch", hide_index=True,
+        height=min(420, 38 * (len(_history_frame) + 1)),
+        column_config={
+            "Timestamp (UTC)": st.column_config.TextColumn("Time (UTC)", width="medium"),
+            "Routes evaluated": st.column_config.NumberColumn("Routes", width="small"),
+            "Profitable routes": st.column_config.NumberColumn("Profitable", width="small"),
+            "Best pair": st.column_config.TextColumn(width="small"),
+            "Best route": st.column_config.TextColumn(width="medium"),
+            "Best profit (GBP)": st.column_config.NumberColumn("Best (£)", format="£%.2f", width="small"),
+            "Best profit (%)": st.column_config.NumberColumn("Best %", format="%+.3f%%", width="small"),
+        })
+    with st.expander("Settings used for each scan"):
+        for _entry in _history:
+            st.write(f"**{_entry.get('Timestamp (UTC)', '')}** — "
+                     f"{_entry.get('Settings', '')}")
     st.download_button(
         "Download scan history CSV",
         _history_frame.to_csv(index=False).encode("utf-8"),
