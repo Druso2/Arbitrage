@@ -933,7 +933,22 @@ else:
         frame = pd.DataFrame(rows)
         f1, f2, f3, f4 = st.columns([1.1, 1.5, 1.8, 1.0])
         quote_filter = f1.selectbox("Currency", ["All"] + sorted(frame["Quote"].unique().tolist()))
-        sort_by = f2.selectbox("Sort by", ["Profit after fees (%)", "Profit (GBP)", "Profit (USD)"])
+        # Explicit sort control (dataframe header clicks also sort, but
+        # this is reliable and applies to overview + full details).
+        # Default: Profit % high to low.
+        _sort_options = {"Profit %": "Profit after fees (%)",
+                         "Profit £": "Profit (GBP)",
+                         "Depth": "Depth cover (× trade)",
+                         "Pair": "Pair",
+                         "Buy → Sell": "Route",
+                         "Profit $": "Profit (USD)"}
+        sort_label = f2.selectbox("Sort by", list(_sort_options),
+                                  help="Order results by this column. "
+                                       "You can also click a column "
+                                       "heading in the table.")
+        sort_by = _sort_options[sort_label]
+        sort_dir = f2.selectbox("Order", ["High → Low", "Low → High"],
+                                label_visibility="collapsed")
         pair_query = f3.text_input("Search coin", placeholder="BTC, ETH, SOL…").strip().upper()
         f4.download_button("Download CSV", frame.to_csv(index=False).encode("utf-8"),
                            file_name="arbitrage_scan.csv", mime="text/csv",
@@ -952,7 +967,15 @@ else:
                     pair_query, na=False, regex=False)]
             if muted:
                 out = out[~out["Buy on"].isin(muted) & ~out["Sell on"].isin(muted)]
-            return out.sort_values(by=sort_by, ascending=False)
+            if "Route" not in out.columns and not out.empty:
+                _short = {"Crypto.com Exchange": "Crypto.com"}
+                out["Route"] = (out["Buy on"].replace(_short) + " → "
+                                + out["Sell on"].replace(_short))
+            if sort_by in out.columns and not out.empty:
+                out = out.sort_values(
+                    by=sort_by, ascending=(sort_dir == "Low → High"),
+                    kind="mergesort", na_position="last")
+            return out
 
         gaps_frame = apply_filters(pd.DataFrame(gaps)) if gaps else pd.DataFrame()
         near_frame = apply_filters(pd.DataFrame(near)) if near else pd.DataFrame()
