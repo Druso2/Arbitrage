@@ -1,4 +1,4 @@
-"""Arbitrage Hunt — cross-exchange spot price-gap scanner.
+"""Crypto Arbitrage Bot — cross-exchange spot price-gap scanner.
 
 Reads public order books via CCXT (no API keys), walks the book for the
 chosen trade size, and subtracts configured trading fees on both legs.
@@ -524,7 +524,7 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
 
 
 # ------------------------------------------------------------------------ UI
-st.set_page_config(page_title="Arbitrage Hunt", page_icon="📊", layout="wide",
+st.set_page_config(page_title="Crypto Arbitrage Bot", page_icon="📊", layout="wide",
                    initial_sidebar_state="auto")
 st.markdown(
     """
@@ -580,7 +580,7 @@ st.markdown(
     <div class="app-header">
       <div>
         <div class="app-eyebrow">Crypto · Cross-exchange</div>
-        <h1 class="app-title">Arbitrage hunt</h1>
+        <h1 class="app-title">Crypto Arbitrage Bot</h1>
         <p class="app-subtitle">Spot coins priced cheaper on one exchange than another.
         We walk the real order book for your trade size and subtract trading fees,
         so the profit shown is closer to what you'd actually keep.</p>
@@ -719,7 +719,7 @@ with st.expander("What is and isn't included"):
 
 if test_telegram:
     if send_telegram_message(
-        "Arbitrage Hunt test message. Alerts are sent only when you manually request them."
+        "Crypto Arbitrage Bot test message. Alerts are sent only when you manually request them."
     ):
         st.success("Test Telegram message sent.")
 

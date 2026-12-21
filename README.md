@@ -1,4 +1,4 @@
-# Arbitrage Hunt
+# Crypto Arbitrage Bot
 
 A Streamlit dashboard for spotting spot-market price differences across cryptocurrency exchanges using CCXT public market data.
 

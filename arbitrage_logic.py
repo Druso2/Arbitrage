@@ -1,4 +1,4 @@
-"""Pure, testable logic for Arbitrage Hunt (no Streamlit / network calls).
+"""Pure, testable logic for Crypto Arbitrage Bot (no Streamlit / network calls).
 
 Everything here is deterministic maths or formatting so it can be unit
 tested without exchanges, secrets, or a running Streamlit server.
