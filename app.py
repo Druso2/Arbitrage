@@ -446,9 +446,16 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
         s for s, count in counts.items()
         if count >= 2 and s.split("/")[-1].split(":")[0] in quote_assets
     }
-    priority = {"BTC": 0, "ETH": 1, "SOL": 2, "XRP": 3, "BNB": 4, "DOGE": 5}
+    # Most-traded first: curated liquidity order (Dec 2026), then A-Z.
+    _order = ["BTC","ETH","SOL","XRP","BNB","DOGE","ADA","TRX","LINK","AVAX",
+              "XLM","SUI","HBAR","LTC","DOT","BCH","NEAR","UNI","PEPE","SHIB",
+              "APT","ICP","ETC","ARB","OP","INJ","FIL","ATOM","VET","WLD",
+              "AAVE","ENA","TAO","FET","SEI","TIA","ONDO","JUP","PYTH","RENDER",
+              "GRT","ALGO","SAND","MANA","AXS","THETA","XTZ","EOS","IOTA","NEO",
+              "USDC","USDT","DAI","WBTC","STETH"]
+    priority = {base: i for i, base in enumerate(_order)}
     symbols = sorted(
-        common, key=lambda s: (priority.get(s.split("/")[0].upper(), 99), s)
+        common, key=lambda s: (priority.get(s.split("/")[0].upper(), 999), s)
     )[:max_pairs]
     if not symbols:
         return {"rows": [], "errors": errors + ["No common spot markets for the selected quotes."],
@@ -574,7 +581,7 @@ with st.sidebar:
                               default=["Kraken", "Coinbase", "Crypto.com Exchange"])
     quotes = st.multiselect("Pay with / priced in", QUOTES, default=["USDT", "USD", "GBP"])
     max_pairs = st.slider("Market pairs to check (most traded first)",
-                          min_value=10, max_value=100, value=30, step=5,
+                          min_value=10, max_value=100, value=50, step=5,
                           help="A pair is one coin in one quote currency, e.g. BTC/USD and BTC/USDT count separately.")
     if max_pairs > 60:
         st.warning("Checking more than 60 pairs can be slow — many more order "
