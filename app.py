@@ -50,6 +50,8 @@ EXCHANGES = {
     "Bybit": "bybit",
     "Bitget": "bitget",
     "Crypto.com Exchange": "cryptocom",
+    "MEXC": "mexc",
+    "Gate.io": "gateio",
 }
 EXCHANGE_LABELS = {v: k for k, v in EXCHANGES.items()}
 QUOTES = ["USDT", "USDC", "USD", "GBP", "EUR"]
@@ -385,6 +387,9 @@ def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
         "Avg. buy price": spent / bought,
         "Avg. sell price": gross_received / bought,
         "Size (base)": bought,
+        "Buy fee (quote)": spent * buy_fee,
+        "Sell fee (quote)": gross_received * sell_fee,
+        "Transfer fee (quote)": 0.0 if pre_funded else max(0.0, transfer_cost_quote or 0.0),
         "Total cost (with fees)": net_cost,
         "Money back (after fees)": net_proceeds,
         "Est. profit": profit,
@@ -631,11 +636,13 @@ with st.sidebar:
     transfer_cost_gbp = st.number_input(
         "Estimated transfer/withdrawal cost per trade (£)" if not pre_funded
         else "Estimated rebalancing cost per trade (£)",
-        min_value=0.0, max_value=1000.0, value=0.0, step=0.50,
+        min_value=0.0, max_value=1000.0, value=1.00, step=0.50,
         # Stable key: the label changes with pre-funded mode, and without
         # a key Streamlit would treat it as a new widget and reset to 0.
         key="transfer_cost_gbp",
-        help="Optional estimate. In normal mode it is subtracted from every "
+        help="Flat fee per withdrawal (not a %): typically ~£0.10-£4 depending "
+             "on coin/network (Crypto.com BTC/ETH much more). Default £1. "
+             "In normal mode it is subtracted from every "
              "route's profit; in pre-funded mode it is shown separately and "
              "not subtracted.")
     run_scan = st.button("Find price gaps", type="primary", width="stretch")
@@ -706,7 +713,7 @@ with st.expander("What is and isn't included"):
         "you opt in — maker fills aren't guaranteed), any transfer cost you "
         "entered (or, in pre-funded mode, shown separately as estimated "
         "rebalancing cost), a minimum depth-cover filter, and profit converted "
-        "to GBP/USD. Fee presets are estimates to verify against your account "
+        "to GBP/USD. Fee presets are standard (non-VIP) rates researched 21 Dec 2026 — verify against your account "
         "tiers, not verified rates.\n\n"
         "**Not included:** withdrawal/transfer/network fees beyond your estimate "
         "(public withdrawal info can be loaded for top routes, but exchanges "

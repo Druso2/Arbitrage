@@ -26,21 +26,28 @@ def _finite_float(value, default=None):
     return number if math.isfinite(number) else default
 
 # ---------------------------------------------------------------- fee profiles
-# PLAUSIBLE ESTIMATES ONLY. These are NOT verified account tiers for any
-# exchange. "Entry" keeps the previous conservative taker defaults and pairs
-# them with slightly lower maker estimates; "Discounted" is an illustrative
-# lower-volume-discount scenario; "Custom" starts from Entry values for the
-# user to overwrite with the exact rates shown in their own accounts.
+# "Entry" = standard (non-VIP) spot maker/taker rates researched
+# 21 Dec 2026 from exchanges' published fee schedules (Kraken Pro Tier 1
+# 0.40/0.80; Coinbase Advanced UK/EU intro 0.25/0.50; Crypto.com Exchange
+# Level 1 0.25/0.50; OKX regular 0.08/0.10; Binance/KuCoin Class A/Bybit/
+# Bitget/Gate.io VIP0 0.10/0.10; MEXC standard 0/0.05). ESTIMATES: region,
+# pair class (KuCoin B/C, MEXC special-rate) and token discounts change
+# the real charge. "Discounted" is illustrative; "Custom" starts from
+# Entry for the user to overwrite with their own account rates.
+# Transfer/withdrawal fees are FLAT per withdrawal (coin or USDT amount),
+# not a % — see scanner FEES table / README for per-exchange figures.
 FEE_PROFILES_PERCENT = {
     "Entry": {
         "binance": {"maker": 0.10, "taker": 0.10},
         "kraken": {"maker": 0.40, "taker": 0.80},
-        "coinbaseexchange": {"maker": 0.40, "taker": 0.50},
+        "coinbaseexchange": {"maker": 0.25, "taker": 0.50},
         "okx": {"maker": 0.08, "taker": 0.10},
         "kucoin": {"maker": 0.10, "taker": 0.10},
         "bybit": {"maker": 0.10, "taker": 0.10},
         "bitget": {"maker": 0.10, "taker": 0.10},
-        "cryptocom": {"maker": 0.40, "taker": 0.50},
+        "cryptocom": {"maker": 0.25, "taker": 0.50},
+        "mexc": {"maker": 0.00, "taker": 0.05},
+        "gateio": {"maker": 0.10, "taker": 0.10},
     },
     "Discounted": {
         "binance": {"maker": 0.08, "taker": 0.08},
@@ -51,6 +58,8 @@ FEE_PROFILES_PERCENT = {
         "bybit": {"maker": 0.08, "taker": 0.10},
         "bitget": {"maker": 0.08, "taker": 0.08},
         "cryptocom": {"maker": 0.25, "taker": 0.40},
+        "mexc": {"maker": 0.00, "taker": 0.04},
+        "gateio": {"maker": 0.09, "taker": 0.09},
     },
 }
 # Custom is seeded from Entry so users edit from a sane starting point.
