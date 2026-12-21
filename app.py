@@ -4,7 +4,9 @@ Reads public order books via CCXT (no API keys), walks the book for the
 chosen trade size, and subtracts configured trading fees on both legs.
 Estimates only: withdrawal/transfer/network costs, transfer time, account
 limits and slippage beyond the fetched depth are not included unless the
-user enters an estimated transfer cost.
+user enters an estimated transfer cost. In pre-funded mode that cost is
+reported separately as estimated rebalancing cost instead of reducing
+route profit. Pure maths/formatting lives in arbitrage_logic.py.
 """
 
 import json
@@ -16,6 +18,23 @@ from datetime import datetime, timezone
 import ccxt
 import pandas as pd
 import streamlit as st
+
+from arbitrage_logic import (
+    FEE_PROFILE_NAMES,
+    build_telegram_message,
+    effective_fees,
+    fee_profile,
+    format_money,
+    format_pct,
+    history_stats,
+    is_eligible_gap,
+    is_profitable,
+    make_history_entry,
+    parse_currency_info,
+    passes_depth_filter,
+    route_profit,
+    summarise_currency_info,
+)
 
 EXCHANGES = {
     "Binance": "binance",
@@ -29,46 +48,11 @@ EXCHANGES = {
 }
 EXCHANGE_LABELS = {v: k for k, v in EXCHANGES.items()}
 QUOTES = ["USDT", "USDC", "USD", "GBP", "EUR"]
-CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€", "USDT": "₮", "USDC": "$"}
-
-# Entry-level taker-fee ESTIMATES (%). Not verified account rates — users
-# must replace these with the rates shown in their own accounts.
-DEFAULT_TAKER_FEES_PERCENT = {
-    "binance": 0.10,
-    "kraken": 0.80,
-    "coinbaseexchange": 0.50,
-    "okx": 0.10,
-    "kucoin": 0.10,
-    "bybit": 0.10,
-    "bitget": 0.10,
-    "cryptocom": 0.50,
-}
+# Fee presets (Entry / Discounted / Custom, maker + taker) live in
+# arbitrage_logic.FEE_PROFILES_PERCENT. They are labelled estimates only,
+# never verified account tiers.
 
 FALLBACK_FX_TO_USD = {"USD": 1.0, "USDT": 1.0, "USDC": 1.0, "GBP": 1.27, "EUR": 1.08}
-
-
-# ---------------------------------------------------------------- formatting
-def format_pct(pct: float) -> str:
-    """Signed percentage, e.g. +0.250% / -0.973% (never '+-')."""
-    return f"{float(pct):+.3f}%"
-
-
-def format_money(amount: float, currency: str) -> str:
-    sym = CURRENCY_SYMBOLS.get(str(currency).upper(), "")
-    amount = float(amount)
-    sign = "-" if amount < 0 else ""
-    return f"{sign}{sym}{abs(amount):,.2f}"
-
-
-def is_profitable(row) -> bool:
-    return float(row.get("Profit after fees (%)", 0) or 0) > 0 and float(
-        row.get("Est. profit", 0) or 0
-    ) > 0
-
-
-def meets_minimum(row, min_net_pct: float) -> bool:
-    """A 'price gap' must actually make money and clear the user's minimum."""
-    return is_profitable(row) and float(row["Profit after fees (%)"]) >= min_net_pct
 
 
 # ---------------------------------------------------------------------- FX
@@ -139,36 +123,20 @@ def send_telegram_message(message):
         return False
 
 
-def send_telegram_opportunity_alerts(rows, threshold_pct):
-    """Send one digest for qualifying rows in the current manual scan."""
-    qualifying = [
-        row
-        for row in rows
-        if is_profitable(row) and float(row["Profit after fees (%)"]) >= threshold_pct
-    ]
+def send_telegram_opportunity_alerts(rows, threshold_pct, min_depth_cover=0.0,
+                                     pre_funded=False):
+    """Send one digest for qualifying rows in the current MANUAL scan only.
+
+    A row qualifies only if it is profitable after all applicable costs
+    (pre-funded mode already excludes transfer cost from its profit),
+    clears the threshold, and passes the depth-cover filter.
+    Auto-refresh never calls this.
+    """
+    message, qualifying = build_telegram_message(
+        rows, threshold_pct, min_depth_cover, pre_funded=pre_funded)
     if not qualifying:
         return 0
-    lines = [
-        "ARBITRAGE HUNT — MANUAL SCAN SUMMARY",
-        f"{len(qualifying)} estimated opportunity(ies) met your "
-        f"{threshold_pct:.2f}% alert threshold.",
-        "",
-    ]
-    for row in qualifying[:10]:
-        lines.extend(
-            [
-                f"{row.get('Pair', '')}: Buy {row.get('Buy on', '')} → Sell {row.get('Sell on', '')}",
-                f"Estimated profit: {format_money(row['Est. profit'], row.get('Quote', ''))} "
-                f"{row.get('Quote', '')} ({format_pct(row['Profit after fees (%)'])})",
-                "",
-            ]
-        )
-    if len(qualifying) > 10:
-        lines.append(f"Plus {len(qualifying) - 10} more in the dashboard.")
-    lines.append(
-        "Estimate only. Transfer, network and account-specific costs are not included."
-    )
-    return 1 if send_telegram_message("\n".join(lines)) else 0
+    return 1 if send_telegram_message(message) else 0
 
 
 # ----------------------------------------------------------------- exchanges
@@ -190,6 +158,29 @@ def load_markets(exchange_id: str):
         and market.get("quote") in QUOTES
         and market.get("base")
     ]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_currency_info(exchange_id: str, code: str):
+    """Public CCXT currency data (withdrawal fee/minimum/active/networks).
+
+    Called lazily, only when the user asks for withdrawal info on the
+    displayed top routes — never during a scan, so scans stay fast.
+    No API keys. Returns a summary string, or "unavailable" on any
+    failure (unsupported endpoint, geo-block, network error, ...).
+    """
+    try:
+        exchange = get_exchange(exchange_id)
+        currencies = None
+        if exchange.has.get("fetchCurrencies"):
+            currencies = exchange.fetch_currencies()
+        if not currencies:
+            exchange.load_markets()
+            currencies = getattr(exchange, "currencies", None)
+        info = parse_currency_info(currencies, code)
+        return summarise_currency_info(info)
+    except Exception:
+        return "unavailable"
 
 
 def _valid_book(book) -> bool:
@@ -288,7 +279,7 @@ def sell_vwap(bids, base_amount: float):
 
 
 def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
-                   trade_size, fees, transfer_cost_quote):
+                   trade_size, fees, transfer_cost_quote, pre_funded=False):
     bought, spent, buy_depth = buy_vwap(buy_book["asks"], trade_size)
     if bought <= 0:
         return None
@@ -299,7 +290,10 @@ def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
     sell_fee = fees.get(sell_id, 0.1) / 100
     net_cost = spent * (1 + buy_fee)
     net_proceeds = gross_received * (1 - sell_fee)
-    profit = net_proceeds - net_cost - transfer_cost_quote
+    # Pre-funded: transfer cost excluded from profit, reported separately
+    # as estimated rebalancing cost. Otherwise subtracted as before.
+    profit, rebalancing = route_profit(net_proceeds, net_cost,
+                                       transfer_cost_quote, pre_funded)
     net_pct = (profit / net_cost) * 100 if net_cost else 0.0
     depth_cover = min(buy_depth, sell_depth) / trade_size if trade_size else 0.0
     return {
@@ -315,11 +309,13 @@ def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
         "Est. profit": profit,
         "Profit after fees (%)": net_pct,
         "Depth cover (× trade)": round(depth_cover, 1),
+        "Rebalancing cost est. (quote)": rebalancing,
+        "Profit after rebalancing (quote)": profit - rebalancing,
     }
 
 
 def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
-         transfer_cost_gbp=0.0):
+         transfer_cost_gbp=0.0, pre_funded=False):
     """Scan all routes. Returns dict with every evaluated route (sorted by
     profit %), per-exchange status, errors and the pairs scanned. Filtering
     to profitable gaps happens in the UI so near-misses are always visible.
@@ -402,10 +398,15 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
                 if buy_id == sell_id:
                     continue
                 row = evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
-                                     trade_size, fees, transfer_quote)
+                                     trade_size, fees, transfer_quote,
+                                     pre_funded=pre_funded)
                 if row:
                     row["Profit (GBP)"] = round(convert(row["Est. profit"], quote, "GBP", rates), 2)
                     row["Profit (USD)"] = round(convert(row["Est. profit"], quote, "USD", rates), 2)
+                    row["Rebalancing cost est. (GBP)"] = round(
+                        convert(row["Rebalancing cost est. (quote)"], quote, "GBP", rates), 2)
+                    row["Profit after rebalancing (GBP)"] = round(
+                        convert(row["Profit after rebalancing (quote)"], quote, "GBP", rates), 2)
                     rows.append(row)
 
     rows.sort(key=lambda r: r["Profit after fees (%)"], reverse=True)
@@ -465,26 +466,78 @@ with st.sidebar:
     max_pairs = st.slider("Market pairs to check (most traded first)",
                           min_value=10, max_value=100, value=30, step=5,
                           help="A pair is one coin in one quote currency, e.g. BTC/USD and BTC/USDT count separately.")
+    if max_pairs > 60:
+        st.warning("Checking more than 60 pairs can be slow — many more order "
+                   "books to fetch, and smaller coins often have thin books.")
     trade_size = st.number_input("Amount to spend per route (pair's quote currency)",
                                  min_value=10.0, max_value=100000.0, value=500.0, step=50.0)
     min_net = st.number_input("Only show profit at least (%)", min_value=0.0,
                               max_value=20.0, value=0.20, step=0.05,
                               help="Routes below this still appear as near-misses so you can see how close the market is.")
+    min_depth_cover = st.number_input(
+        "Minimum depth cover (× trade size, both legs)", min_value=0.0,
+        max_value=20.0, value=1.0, step=0.5,
+        help="A route only counts as a price gap (or Telegram alert) if the "
+             "visible order-book depth on BOTH legs is at least this many "
+             "times your trade size. 1× means the book can just fill you; "
+             "higher is safer against the book moving. Routes below this "
+             "still show as near-misses.")
+    pre_funded = st.toggle(
+        "Pre-funded mode (balances already on both exchanges)", value=False,
+        help="ON: both legs execute at the same time from money/coins you "
+             "already hold on each exchange — no transfer wait. The "
+             "transfer cost below is NOT subtracted from route profit; it "
+             "is shown separately as an estimated rebalancing cost for "
+             "later. Capital is tied up on both exchanges. OFF: the "
+             "transfer cost is subtracted from every route's profit.")
+    if pre_funded:
+        st.caption("Pre-funded: buy and sell happen simultaneously from "
+                   "pre-positioned balances, so there's no transfer delay — "
+                   "but your capital sits split across both exchanges, and "
+                   "you'll eventually pay to rebalance.")
     transfer_cost_gbp = st.number_input(
-        "Estimated transfer/withdrawal cost per trade (£)", min_value=0.0,
-        max_value=1000.0, value=0.0, step=0.50,
-        help="Optional. Subtracted from every route. Leave at 0 if you keep balances on both exchanges.")
+        "Estimated transfer/withdrawal cost per trade (£)" if not pre_funded
+        else "Estimated rebalancing cost per trade (£)",
+        min_value=0.0, max_value=1000.0, value=0.0, step=0.50,
+        help="Optional estimate. In normal mode it is subtracted from every "
+             "route's profit; in pre-funded mode it is shown separately and "
+             "not subtracted.")
     run_scan = st.button("Find price gaps", type="primary", width="stretch")
 
-    fees = {}
-    with st.expander("Trading fees (%)"):
-        st.caption("Defaults are conservative entry-level taker-fee estimates, "
-                   "not verified account rates. Check your own fee tier and edit.")
+    fee_inputs = {}
+    with st.expander("Trading fees (%) — maker & taker profiles"):
+        fee_preset = st.selectbox(
+            "Fee profile preset", FEE_PROFILE_NAMES,
+            help="Entry / Discounted are plausible ESTIMATES for illustration, "
+                 "not verified account tiers. Custom starts from Entry values "
+                 "for you to overwrite. Always verify against the fee tier "
+                 "shown in your own account before trusting a gap.")
+        st.caption("Preset values are estimates to verify against your own "
+                   "account tiers — not claimed real rates. Edit any value; "
+                   "edits are kept per preset for this session.")
+        use_maker = st.toggle(
+            "Assume maker fees (limit orders)", value=False,
+            help="OFF (default): taker fees, i.e. immediate fills. ON: maker "
+                 "fees — but maker fills are NOT guaranteed: a limit order "
+                 "may never fill, or fill after the gap has closed. Treat "
+                 "maker-mode profits as optimistic.")
+        if use_maker:
+            st.warning("Maker assumption on: fills aren't guaranteed and the "
+                       "gap may close while your limit order waits.")
+        preset_values = fee_profile(fee_preset, [EXCHANGES[l] for l in selected])
         for label in selected:
             eid = EXCHANGES[label]
-            fees[eid] = st.number_input(label, min_value=0.0, max_value=2.0,
-                                        value=DEFAULT_TAKER_FEES_PERCENT.get(eid, 0.50),
-                                        step=0.01, key=f"fee_{eid}")
+            c_maker, c_taker = st.columns(2)
+            maker = c_maker.number_input(
+                f"{label} maker %", min_value=0.0, max_value=2.0,
+                value=preset_values[eid]["maker"], step=0.01,
+                key=f"fee_{fee_preset}_{eid}_maker")
+            taker = c_taker.number_input(
+                f"{label} taker %", min_value=0.0, max_value=2.0,
+                value=preset_values[eid]["taker"], step=0.01,
+                key=f"fee_{fee_preset}_{eid}_taker")
+            fee_inputs[eid] = {"maker": maker, "taker": taker}
+    fees = effective_fees(fee_inputs, use_maker=use_maker)
 
     refresh_sec = st.selectbox(
         "Auto-refresh", [0, 60, 120, 300],
@@ -495,7 +548,9 @@ with st.sidebar:
     st.subheader("Telegram alerts")
     telegram_enabled = st.checkbox(
         "Send Telegram alerts for this scan only", value=False,
-        help="Sent only after you manually click Find price gaps. No background monitoring.")
+        help="Sent only after you manually click Find price gaps — never by "
+             "auto-refresh. Only routes clearing the threshold after all "
+             "applicable costs AND the depth-cover filter are included.")
     telegram_threshold = st.number_input(
         "Alert when estimated profit is at least (%)", min_value=0.0, max_value=20.0,
         value=0.50, step=0.05, disabled=not telegram_enabled)
@@ -505,12 +560,19 @@ with st.sidebar:
 with st.expander("What is and isn't included"):
     st.write(
         "**Included:** live public order-book pricing walked for your trade size, "
-        "trading fees on both buy and sell legs, any transfer cost you entered, "
-        "and profit converted to GBP/USD.\n\n"
-        "**Not included:** withdrawal/transfer/network fees beyond your estimate, "
-        "time to move coins between exchanges, FX conversion fees, account limits, "
-        "tax, and slippage beyond the order book shown. Prices move fast — a gap "
-        "can close before funds arrive. Estimates only, not guaranteed profit."
+        "trading fees on both buy and sell legs (taker by default; maker only if "
+        "you opt in — maker fills aren't guaranteed), any transfer cost you "
+        "entered (or, in pre-funded mode, shown separately as estimated "
+        "rebalancing cost), a minimum depth-cover filter, and profit converted "
+        "to GBP/USD. Fee presets are estimates to verify against your account "
+        "tiers, not verified rates.\n\n"
+        "**Not included:** withdrawal/transfer/network fees beyond your estimate "
+        "(public withdrawal info can be loaded for top routes, but exchanges "
+        "may not publish it), time to move coins between exchanges, FX "
+        "conversion fees, account limits, tax, and slippage beyond the order "
+        "book shown. In pre-funded mode capital is tied up on both exchanges. "
+        "Prices move fast — a gap can close before funds arrive. Estimates "
+        "only, not guaranteed profit."
     )
 
 if test_telegram:
@@ -520,30 +582,69 @@ if test_telegram:
         st.success("Test Telegram message sent.")
 
 
-def execute_scan(params):
+def execute_scan(params, settings):
+    """Run one scan and record it in session history exactly once.
+
+    History is appended here — i.e. once per completed scan — never on a
+    plain rerun, so auto-refresh ticks and widget interactions cannot
+    double-count. (Each auto-refresh scan is a real new scan and does get
+    its own entry.)
+    """
     started = time.time()
     with st.spinner("Loading markets and checking order books…"):
         result = scan(**params)
+    now = datetime.now(timezone.utc)
     st.session_state["scan_result"] = result
     st.session_state["scan_params"] = params
-    st.session_state["scan_min_net"] = min_net
+    st.session_state["scan_settings"] = settings
+    st.session_state["scan_min_net"] = settings["min_net"]
+    st.session_state["scan_min_depth"] = settings["min_depth_cover"]
+    st.session_state["scan_pre_funded"] = settings["pre_funded"]
     st.session_state["scan_epoch"] = time.time()
-    st.session_state["scan_time"] = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+    st.session_state["scan_time"] = now.strftime("%H:%M:%S UTC")
     st.session_state["scan_duration"] = time.time() - started
+    st.session_state.pop("withdrawal_info", None)  # stale for a new scan
+    scan_id = st.session_state.get("scan_counter", 0) + 1
+    st.session_state["scan_counter"] = scan_id
+    history = st.session_state.setdefault("scan_history", [])
+    if not history or history[-1].get("Scan #") != scan_id:
+        entry = make_history_entry(
+            now.strftime("%Y-%m-%d %H:%M:%S"),
+            settings["summary"], result["rows"],
+            settings["min_net"], settings["min_depth_cover"])
+        entry["Scan #"] = scan_id
+        history.append(entry)
     return result
 
 
 params_now = {
     "exchange_names": selected, "quote_assets": quotes, "trade_size": trade_size,
     "fees": fees, "max_pairs": max_pairs, "transfer_cost_gbp": transfer_cost_gbp,
+    "pre_funded": pre_funded,
+}
+settings_now = {
+    "min_net": min_net,
+    "min_depth_cover": min_depth_cover,
+    "pre_funded": pre_funded,
+    "summary": (
+        f"{', '.join(selected)} | quotes {', '.join(quotes)} | "
+        f"{max_pairs} pairs | trade {trade_size:g} | min {min_net:g}% | "
+        f"depth ≥{min_depth_cover:g}× | fees {fee_preset} "
+        f"({'maker' if use_maker else 'taker'}) | "
+        + (f"pre-funded, rebalancing est. £{transfer_cost_gbp:g}"
+           if pre_funded else f"transfer est. £{transfer_cost_gbp:g}")
+    ),
 }
 
 if len(selected) < 2:
     st.warning("Select at least two exchanges in **Scan setup**.")
 elif run_scan:
-    result = execute_scan(params_now)
+    result = execute_scan(params_now, settings_now)
     if telegram_enabled:
-        sent = send_telegram_opportunity_alerts(result["rows"], telegram_threshold)
+        # Manual scans only — auto-refresh below never sends Telegram.
+        sent = send_telegram_opportunity_alerts(
+            result["rows"], telegram_threshold,
+            min_depth_cover=min_depth_cover, pre_funded=pre_funded)
         if sent:
             st.success("Sent 1 Telegram digest for this scan.")
         else:
@@ -553,7 +654,8 @@ elif (
     and "scan_result" in st.session_state
     and time.time() - st.session_state.get("scan_epoch", 0) >= refresh_sec
 ):
-    execute_scan(st.session_state["scan_params"])
+    execute_scan(st.session_state["scan_params"],
+                 st.session_state["scan_settings"])
 
 # Tick in the background so auto-refresh can fire without user interaction.
 if refresh_sec > 0 and "scan_result" in st.session_state:
@@ -577,6 +679,11 @@ def show_table(frame, columns):
             "Profit after fees (%)": st.column_config.NumberColumn(format="%+.3f%%"),
             "Depth cover (× trade)": st.column_config.NumberColumn(
                 help="Visible book depth on the thinner side, as a multiple of your trade size. Below 1× means the book cannot fill your trade."),
+            "Rebalancing cost est. (GBP)": st.column_config.NumberColumn(
+                "Rebalancing est. (£)", format="£%.2f",
+                help="Pre-funded mode only: estimated cost to rebalance balances later. Not subtracted from profit."),
+            "Profit after rebalancing (GBP)": st.column_config.NumberColumn(
+                "Profit after rebalancing (£)", format="£%.2f"),
         },
         width="stretch", hide_index=True,
         height=min(580, 38 * (len(frame) + 1)),
@@ -595,7 +702,9 @@ else:
     result = st.session_state["scan_result"]
     rows, errors = result["rows"], result["errors"]
     scan_min = st.session_state.get("scan_min_net", min_net)
-    gaps = [r for r in rows if meets_minimum(r, scan_min)]
+    scan_depth = st.session_state.get("scan_min_depth", min_depth_cover)
+    scan_pre_funded = st.session_state.get("scan_pre_funded", pre_funded)
+    gaps = [r for r in rows if is_eligible_gap(r, scan_min, scan_depth)]
     gap_ids = {id(r) for r in gaps}
     near = [r for r in rows if id(r) not in gap_ids]
     best = rows[0] if rows else None
@@ -608,8 +717,13 @@ else:
 
     if best:
         good = is_profitable(best)
-        label = ("Best profitable route right now" if good
-                 else "Closest route — still a loss after fees")
+        if good and not passes_depth_filter(best, scan_depth):
+            label = (f"Best route by profit — but below your {scan_depth:g}× "
+                     "depth filter, so not counted as a gap")
+        elif good:
+            label = "Best profitable route right now"
+        else:
+            label = "Closest route — still a loss after fees"
         colour = "#22c55e" if good else "#ef4444"
         st.markdown(
             f"""
@@ -621,6 +735,7 @@ else:
                   {format_money(best["Profit (GBP)"], "GBP")} ({format_pct(best["Profit after fees (%)"])})
                 </span>
               </div>
+              {f'<div style="margin-top:.35rem;font-size:.88rem;opacity:.85;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing {format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}.</div>' if scan_pre_funded else ''}
             </div>
             """,
             unsafe_allow_html=True,
@@ -659,13 +774,17 @@ else:
         overview_cols = ["Pair", "Buy on", "Sell on", "Avg. buy price", "Avg. sell price",
                          "Profit (GBP)", "Profit (USD)", "Profit after fees (%)",
                          "Depth cover (× trade)"]
+        if scan_pre_funded:
+            overview_cols += ["Rebalancing cost est. (GBP)",
+                              "Profit after rebalancing (GBP)"]
 
         tab_gaps, tab_chart, tab_details = st.tabs(
             ["Price gaps", "Biggest gaps chart", "Full calculation details"])
 
         with tab_gaps:
             if not gaps_frame.empty:
-                st.success(f"{len(gaps_frame)} route(s) clear {scan_min:.2f}% after fees. "
+                st.success(f"{len(gaps_frame)} route(s) clear {scan_min:.2f}% after fees "
+                           f"and the {scan_depth:g}× depth filter. "
                            "Still check transfer costs and balances before trading.")
                 show_table(gaps_frame, overview_cols)
             else:
@@ -681,9 +800,16 @@ else:
             if not near_frame.empty:
                 st.subheader("Closest routes (near-misses — not profitable at your settings)")
                 show_table(near_frame.head(15), overview_cols)
-            st.caption("Profit includes configured trading fees"
-                       + (" and your transfer-cost estimate" if transfer_cost_gbp else "")
-                       + f". GBP/USD conversion: {result['fx_source']}.")
+            if scan_pre_funded:
+                st.caption("Pre-funded mode: profit includes trading fees but "
+                           "excludes transfer costs (shown separately as "
+                           "estimated rebalancing cost). Both legs assume "
+                           "balances already held on both exchanges. "
+                           f"GBP/USD conversion: {result['fx_source']}.")
+            else:
+                st.caption("Profit includes configured trading fees and your "
+                           "transfer-cost estimate. "
+                           f"GBP/USD conversion: {result['fx_source']}.")
 
         with tab_chart:
             chart_source = apply_filters(frame).head(20)
@@ -703,7 +829,9 @@ else:
                     "Pair", "Buy on", "Sell on", "Size (base)",
                     "Total cost (with fees)", "Money back (after fees)",
                     "Est. profit", "Quote", "Profit (GBP)", "Profit (USD)",
-                    "Profit after fees (%)", "Depth cover (× trade)"])
+                    "Profit after fees (%)", "Depth cover (× trade)",
+                    "Rebalancing cost est. (GBP)",
+                    "Profit after rebalancing (GBP)"])
             else:
                 st.info("No rows match your current filters.")
 
@@ -721,3 +849,68 @@ else:
         with st.expander(f"Connection issues ({len(errors)})"):
             for error in errors:
                 st.write(error)
+
+
+# ------------------------------------------------- withdrawal / network info
+if "scan_result" in st.session_state and st.session_state["scan_result"]["rows"]:
+    with st.expander("Withdrawal / network info for top routes (public data, loaded on demand)"):
+        st.caption(
+            "Fetched lazily from CCXT public currency data (no API keys) only "
+            "when you click — it never slows down a scan. Some exchanges "
+            "don't publish this publicly; those show as unavailable. "
+            "Always confirm in your account before transferring.")
+        if st.button("Load withdrawal info for top 5 routes"):
+            top = st.session_state["scan_result"]["rows"][:5]
+            info_rows = []
+            seen = {}
+            with st.spinner("Loading public withdrawal info…"):
+                for row in top:
+                    base = row["Pair"].split("/")[0]
+                    buy_id = EXCHANGES.get(row["Buy on"], row["Buy on"])
+                    key = (buy_id, base)
+                    if key not in seen:
+                        seen[key] = fetch_currency_info(buy_id, base)
+                    info_rows.append({
+                        "Pair": row["Pair"],
+                        "Withdraw from (buy exchange)": row["Buy on"],
+                        "Coin": base,
+                        "Withdrawal / network info": seen[key],
+                    })
+            st.session_state["withdrawal_info"] = info_rows
+        if st.session_state.get("withdrawal_info"):
+            st.dataframe(pd.DataFrame(st.session_state["withdrawal_info"]),
+                         width="stretch", hide_index=True)
+
+# ------------------------------------------------------------ scan history
+st.divider()
+st.subheader("Scan history (this session)")
+st.caption(
+    "Recorded in Streamlit session state only — Streamlit Cloud session "
+    "storage isn't permanent, so history is lost when the session/app "
+    "restarts. Download the CSV to keep it. One entry per completed scan "
+    "(manual or auto-refresh); plain page reruns don't add entries.")
+_history = st.session_state.get("scan_history", [])
+if not _history:
+    st.info("No scans recorded yet this session. Run a scan and it will "
+            "appear here with its settings and best route.")
+else:
+    _stats = history_stats(_history)
+    h1, h2, h3, h4, h5 = st.columns(5, gap="medium")
+    h1.metric("Scans", f"{_stats['scans']:,}")
+    h2.metric("Scans with a profitable gap",
+              f"{_stats['share_with_profitable_gap_pct']:.1f}%")
+    h3.metric("Best best-route profit",
+              format_money(_stats["best_profit_gbp"], "GBP")
+              if _stats["best_profit_gbp"] is not None else "—")
+    h4.metric("Average best-route profit",
+              format_money(_stats["average_best_profit_gbp"], "GBP")
+              if _stats["average_best_profit_gbp"] is not None else "—")
+    h5.metric("Most frequent best combo",
+              _stats["most_frequent_combo"] or "—")
+    _history_frame = pd.DataFrame(_history)
+    st.dataframe(_history_frame, width="stretch", hide_index=True,
+                 height=min(420, 38 * (len(_history_frame) + 1)))
+    st.download_button(
+        "Download scan history CSV",
+        _history_frame.to_csv(index=False).encode("utf-8"),
+        file_name="arbitrage_scan_history.csv", mime="text/csv")
