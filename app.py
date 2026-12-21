@@ -525,7 +525,7 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
 
 # ------------------------------------------------------------------------ UI
 st.set_page_config(page_title="Crypto Arbitrage Bot", page_icon="📊", layout="wide",
-                   initial_sidebar_state="auto")
+                   initial_sidebar_state="expanded")
 st.markdown(
     """
     <style>
