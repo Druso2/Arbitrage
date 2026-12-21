@@ -9,7 +9,9 @@ reported separately as estimated rebalancing cost instead of reducing
 route profit. Pure maths/formatting lives in arbitrage_logic.py.
 """
 
+import html
 import json
+import math
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -72,11 +74,22 @@ def get_fx_to_usd():
         rows = payload if isinstance(payload, list) else [payload]
         gbp_usd = gbp_eur = None
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             quote = str(row.get("quote", "")).upper()
-            if quote == "USD" and row.get("rate"):
-                gbp_usd = float(row["rate"])
-            elif quote == "EUR" and row.get("rate"):
-                gbp_eur = float(row["rate"])
+            try:
+                rate = float(row.get("rate"))
+            except (TypeError, ValueError):
+                continue
+            # Only finite, positive reference rates are usable; anything
+            # else keeps the labelled fallback instead of inverting or
+            # zeroing every conversion.
+            if not math.isfinite(rate) or rate <= 0:
+                continue
+            if quote == "USD":
+                gbp_usd = rate
+            elif quote == "EUR":
+                gbp_eur = rate
         if gbp_usd:
             rates["GBP"] = gbp_usd
             if gbp_eur:
@@ -87,12 +100,37 @@ def get_fx_to_usd():
     return rates, source
 
 
+def _finite_number(value, default=0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _usable_rate(rates, ccy) -> float:
+    """USD value of 1 unit of ccy; 1.0 when missing/invalid (never 0)."""
+    try:
+        rate = float((rates or {}).get(ccy, 1.0))
+    except (TypeError, ValueError, AttributeError):
+        return 1.0
+    return rate if math.isfinite(rate) and rate > 0 else 1.0
+
+
 def convert(amount, from_ccy, to_ccy, rates) -> float:
+    # rates[ccy] = USD value of 1 unit, so GBP->USD multiplies by the
+    # GBP rate (~1.27) and USD->GBP divides by it.
+    try:
+        value = float(amount)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
+        return 0.0
     f = str(from_ccy or "USD").upper()
     t = str(to_ccy or "GBP").upper()
     if f == t:
-        return float(amount)
-    return float(amount) * rates.get(f, 1.0) / rates.get(t, 1.0)
+        return value
+    return value * _usable_rate(rates, f) / _usable_rate(rates, t)
 
 
 # ------------------------------------------------------------------ telegram
@@ -101,7 +139,9 @@ def send_telegram_message(message):
     try:
         token = st.secrets["TELEGRAM_BOT_TOKEN"]
         chat_id = st.secrets["TELEGRAM_CHAT_ID"]
-    except (KeyError, FileNotFoundError):
+        if not token or not chat_id:
+            raise KeyError("empty Telegram secret")
+    except Exception:
         st.error(
             "Telegram is not configured. Add TELEGRAM_BOT_TOKEN and "
             "TELEGRAM_CHAT_ID in Streamlit Secrets."
@@ -136,7 +176,9 @@ def send_telegram_opportunity_alerts(rows, threshold_pct, min_depth_cover=0.0,
         rows, threshold_pct, min_depth_cover, pre_funded=pre_funded)
     if not qualifying:
         return 0
-    return 1 if send_telegram_message(message) else 0
+    # None = qualifying routes existed but sending failed (error already
+    # shown); the caller must not report that as "none met the threshold".
+    return 1 if send_telegram_message(message) else None
 
 
 # ----------------------------------------------------------------- exchanges
@@ -152,8 +194,10 @@ def load_markets(exchange_id: str):
     markets = get_exchange(exchange_id).load_markets()
     return [
         symbol
-        for symbol, market in markets.items()
-        if market.get("spot")
+        for symbol, market in (markets or {}).items()
+        if isinstance(market, dict)
+        and isinstance(symbol, str) and "/" in symbol
+        and market.get("spot")
         and market.get("active", True)
         and market.get("quote") in QUOTES
         and market.get("base")
@@ -172,7 +216,7 @@ def fetch_currency_info(exchange_id: str, code: str):
     try:
         exchange = get_exchange(exchange_id)
         currencies = None
-        if exchange.has.get("fetchCurrencies"):
+        if isinstance(exchange.has, dict) and exchange.has.get("fetchCurrencies"):
             currencies = exchange.fetch_currencies()
         if not currencies:
             exchange.load_markets()
@@ -184,7 +228,7 @@ def fetch_currency_info(exchange_id: str, code: str):
 
 
 def _valid_book(book) -> bool:
-    return bool(book and book.get("asks") and book.get("bids"))
+    return bool(isinstance(book, dict) and book.get("asks") and book.get("bids"))
 
 
 def fetch_exchange_books(exchange_id: str, symbols: list[str], workers: int = 4):
@@ -199,7 +243,7 @@ def fetch_exchange_books(exchange_id: str, symbols: list[str], workers: int = 4)
     exchange = get_exchange(exchange_id)
     remaining = list(symbols)
 
-    if exchange.has.get("fetchOrderBooks"):
+    if isinstance(exchange.has, dict) and exchange.has.get("fetchOrderBooks"):
         try:
             for i in range(0, len(remaining), 20):
                 chunk = remaining[i : i + 20]
@@ -245,13 +289,18 @@ def _levels(book_side):
             price, amount = float(level[0]), float(level[1])
         except (TypeError, ValueError):
             continue
-        if price > 0 and amount > 0:
+        if math.isfinite(price) and math.isfinite(amount) and price > 0 and amount > 0:
             yield price, amount
 
 
 def buy_vwap(asks, quote_budget: float):
     """Walk asks spending quote_budget. Returns (base, spent, depth_quote)."""
-    remaining, base_bought, spent, depth = quote_budget, 0.0, 0.0, 0.0
+    try:
+        budget = float(quote_budget)
+    except (TypeError, ValueError):
+        budget = 0.0
+    remaining = budget if math.isfinite(budget) and budget > 0 else 0.0
+    base_bought, spent, depth = 0.0, 0.0, 0.0
     for price, amount in _levels(asks):
         depth += price * amount
         if remaining > 1e-10:
@@ -266,7 +315,12 @@ def buy_vwap(asks, quote_budget: float):
 
 def sell_vwap(bids, base_amount: float):
     """Walk bids selling base_amount. Returns (quote_received, depth_quote)."""
-    remaining, received, depth = base_amount, 0.0, 0.0
+    try:
+        amount = float(base_amount)
+    except (TypeError, ValueError):
+        amount = 0.0
+    remaining = amount if math.isfinite(amount) and amount > 0 else 0.0
+    received, depth = 0.0, 0.0
     for price, amount in _levels(bids):
         depth += price * amount
         if remaining > 1e-10:
@@ -280,14 +334,26 @@ def sell_vwap(bids, base_amount: float):
 
 def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
                    trade_size, fees, transfer_cost_quote, pre_funded=False):
-    bought, spent, buy_depth = buy_vwap(buy_book["asks"], trade_size)
+    bought, spent, buy_depth = buy_vwap(
+        buy_book.get("asks") if isinstance(buy_book, dict) else None, trade_size)
     if bought <= 0:
         return None
-    gross_received, sell_depth = sell_vwap(sell_book["bids"], bought)
+    gross_received, sell_depth = sell_vwap(
+        sell_book.get("bids") if isinstance(sell_book, dict) else None, bought)
     if gross_received <= 0:
         return None
-    buy_fee = fees.get(buy_id, 0.1) / 100
-    sell_fee = fees.get(sell_id, 0.1) / 100
+
+    def fee_fraction(eid):
+        try:
+            pct = float((fees or {}).get(eid, 0.1))
+        except (TypeError, ValueError, AttributeError):
+            pct = 0.1
+        if not math.isfinite(pct):
+            pct = 0.1
+        return min(100.0, max(0.0, pct)) / 100
+
+    buy_fee = fee_fraction(buy_id)
+    sell_fee = fee_fraction(sell_id)
     net_cost = spent * (1 + buy_fee)
     net_proceeds = gross_received * (1 - sell_fee)
     # Pre-funded: transfer cost excluded from profit, reported separately
@@ -295,7 +361,19 @@ def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
     profit, rebalancing = route_profit(net_proceeds, net_cost,
                                        transfer_cost_quote, pre_funded)
     net_pct = (profit / net_cost) * 100 if net_cost else 0.0
-    depth_cover = min(buy_depth, sell_depth) / trade_size if trade_size else 0.0
+    if not math.isfinite(net_pct):
+        net_pct = 0.0
+    # Keep the exact cover for the depth filter: rounding here (e.g.
+    # 2.46x -> 2.5x) would let routes pass a filter they do not meet.
+    # Display rounding happens in the table column format instead.
+    try:
+        size = float(trade_size)
+    except (TypeError, ValueError):
+        size = 0.0
+    depth_cover = (min(buy_depth, sell_depth) / size
+                   if math.isfinite(size) and size > 0 else 0.0)
+    if not math.isfinite(depth_cover):
+        depth_cover = 0.0
     return {
         "Pair": symbol,
         "Quote": symbol.split("/")[-1].split(":")[0],
@@ -308,7 +386,7 @@ def evaluate_route(symbol, buy_id, buy_book, sell_id, sell_book,
         "Money back (after fees)": net_proceeds,
         "Est. profit": profit,
         "Profit after fees (%)": net_pct,
-        "Depth cover (× trade)": round(depth_cover, 1),
+        "Depth cover (× trade)": depth_cover,
         "Rebalancing cost est. (quote)": rebalancing,
         "Profit after rebalancing (quote)": profit - rebalancing,
     }
@@ -320,8 +398,28 @@ def scan(exchange_names, quote_assets, trade_size, fees, max_pairs,
     profit %), per-exchange status, errors and the pairs scanned. Filtering
     to profitable gaps happens in the UI so near-misses are always visible.
     """
-    ids = [EXCHANGES[name] for name in exchange_names]
+    ids = []
+    for name in exchange_names or []:
+        eid = EXCHANGES.get(name)
+        if eid and eid not in ids:
+            ids.append(eid)
     rates, fx_source = get_fx_to_usd()
+    if len(ids) < 2:
+        return {"rows": [],
+                "errors": ["At least two exchanges must be selected."],
+                "statuses": [], "symbols": [], "fx_source": fx_source}
+    try:
+        trade_size = float(trade_size)
+    except (TypeError, ValueError):
+        trade_size = 0.0
+    if not math.isfinite(trade_size) or trade_size <= 0:
+        return {"rows": [], "errors": ["Trade size must be a positive amount."],
+                "statuses": [], "symbols": [], "fx_source": fx_source}
+    try:
+        max_pairs = max(0, int(max_pairs))
+    except (TypeError, ValueError):
+        max_pairs = 0
+    quote_assets = set(quote_assets or [])
     market_sets, errors, statuses = {}, [], []
 
     with ThreadPoolExecutor(max_workers=min(8, len(ids))) as pool:
@@ -499,6 +597,9 @@ with st.sidebar:
         "Estimated transfer/withdrawal cost per trade (£)" if not pre_funded
         else "Estimated rebalancing cost per trade (£)",
         min_value=0.0, max_value=1000.0, value=0.0, step=0.50,
+        # Stable key: the label changes with pre-funded mode, and without
+        # a key Streamlit would treat it as a new widget and reset to 0.
+        key="transfer_cost_gbp",
         help="Optional estimate. In normal mode it is subtracted from every "
              "route's profit; in pre-funded mode it is shown separately and "
              "not subtracted.")
@@ -525,18 +626,24 @@ with st.sidebar:
             st.warning("Maker assumption on: fills aren't guaranteed and the "
                        "gap may close while your limit order waits.")
         preset_values = fee_profile(fee_preset, [EXCHANGES[l] for l in selected])
+        # Streamlit prunes widget state for inputs that stop rendering
+        # (preset switched, exchange deselected), so keep edits in our
+        # own session dict and restore them when the input reappears.
+        fee_edits = st.session_state.setdefault("fee_edits", {})
         for label in selected:
             eid = EXCHANGES[label]
             c_maker, c_taker = st.columns(2)
-            maker = c_maker.number_input(
-                f"{label} maker %", min_value=0.0, max_value=2.0,
-                value=preset_values[eid]["maker"], step=0.01,
-                key=f"fee_{fee_preset}_{eid}_maker")
-            taker = c_taker.number_input(
-                f"{label} taker %", min_value=0.0, max_value=2.0,
-                value=preset_values[eid]["taker"], step=0.01,
-                key=f"fee_{fee_preset}_{eid}_taker")
-            fee_inputs[eid] = {"maker": maker, "taker": taker}
+            values = {}
+            for kind, column in (("maker", c_maker), ("taker", c_taker)):
+                widget_key = f"fee_{fee_preset}_{eid}_{kind}"
+                edit_key = (fee_preset, eid, kind)
+                default = fee_edits.get(edit_key, preset_values[eid][kind])
+                values[kind] = column.number_input(
+                    f"{label} {kind} %", min_value=0.0, max_value=2.0,
+                    value=min(2.0, max(0.0, default)), step=0.01,
+                    key=widget_key)
+                fee_edits[edit_key] = values[kind]
+            fee_inputs[eid] = values
     fees = effective_fees(fee_inputs, use_maker=use_maker)
 
     refresh_sec = st.selectbox(
@@ -645,10 +752,11 @@ elif run_scan:
         sent = send_telegram_opportunity_alerts(
             result["rows"], telegram_threshold,
             min_depth_cover=min_depth_cover, pre_funded=pre_funded)
-        if sent:
+        if sent == 1:
             st.success("Sent 1 Telegram digest for this scan.")
-        else:
+        elif sent == 0:
             st.info("No profitable route met your Telegram alert threshold in this scan.")
+        # sent is None: send failed and the error is already shown above.
 elif (
     refresh_sec > 0
     and "scan_result" in st.session_state
@@ -669,7 +777,7 @@ if refresh_sec > 0 and "scan_result" in st.session_state:
 
 def show_table(frame, columns):
     st.dataframe(
-        frame[columns],
+        frame.reindex(columns=columns),
         column_config={
             "Avg. buy price": st.column_config.NumberColumn(format="%.8g"),
             "Avg. sell price": st.column_config.NumberColumn(format="%.8g"),
@@ -678,6 +786,7 @@ def show_table(frame, columns):
             "Est. profit": st.column_config.NumberColumn("Est. profit (quote ccy)", format="%.4f"),
             "Profit after fees (%)": st.column_config.NumberColumn(format="%+.3f%%"),
             "Depth cover (× trade)": st.column_config.NumberColumn(
+                format="%.1f×",
                 help="Visible book depth on the thinner side, as a multiple of your trade size. Below 1× means the book cannot fill your trade."),
             "Rebalancing cost est. (GBP)": st.column_config.NumberColumn(
                 "Rebalancing est. (£)", format="£%.2f",
@@ -711,8 +820,8 @@ else:
 
     m1, m2, m3, m4 = st.columns(4, gap="medium")
     m1.metric("Profitable gaps", f"{len(gaps):,}")
-    m2.metric("Best route", format_pct(best["Profit after fees (%)"]) if best else "—")
-    m3.metric("Scan time", f"{st.session_state.get('scan_duration', 0):.1f}s")
+    m2.metric("Best route", format_pct(best.get("Profit after fees (%)")) if best else "—")
+    m3.metric("Scan time", f"{_finite_number(st.session_state.get('scan_duration', 0)):.1f}s")
     m4.metric("Updated (UTC)", st.session_state.get("scan_time", "—"))
 
     if best:
@@ -720,6 +829,9 @@ else:
         if good and not passes_depth_filter(best, scan_depth):
             label = (f"Best route by profit — but below your {scan_depth:g}× "
                      "depth filter, so not counted as a gap")
+        elif good and _finite_number(best.get("Profit after fees (%)")) < scan_min:
+            label = (f"Best profitable route — but below your {scan_min:.2f}% "
+                     "minimum, so not counted as a gap")
         elif good:
             label = "Best profitable route right now"
         else:
@@ -730,9 +842,9 @@ else:
             <div class="spotlight-card {'spotlight-good' if good else 'spotlight-bad'}">
               <div class="spotlight-label">{label}</div>
               <div class="spotlight-main">
-                {best["Pair"]} · Buy on {best["Buy on"]} → Sell on {best["Sell on"]}
+                {html.escape(str(best.get("Pair", "")))} · Buy on {html.escape(str(best.get("Buy on", "")))} → Sell on {html.escape(str(best.get("Sell on", "")))}
                 <span style="margin-left:.65rem;color:{colour};">
-                  {format_money(best["Profit (GBP)"], "GBP")} ({format_pct(best["Profit after fees (%)"])})
+                  {format_money(best.get("Profit (GBP)"), "GBP")} ({format_pct(best.get("Profit after fees (%)"))})
                 </span>
               </div>
               {f'<div style="margin-top:.35rem;font-size:.88rem;color:#334155;">Pre-funded mode: profit excludes transfer costs. Estimated rebalancing cost {format_money(best.get("Rebalancing cost est. (GBP)", 0), "GBP")} — profit after rebalancing {format_money(best.get("Profit after rebalancing (GBP)", 0), "GBP")}.</div>' if scan_pre_funded else ''}
@@ -764,7 +876,8 @@ else:
             if quote_filter != "All":
                 out = out[out["Quote"] == quote_filter]
             if pair_query:
-                out = out[out["Pair"].str.upper().str.contains(pair_query, na=False)]
+                out = out[out["Pair"].str.upper().str.contains(
+                    pair_query, na=False, regex=False)]
             if muted:
                 out = out[~out["Buy on"].isin(muted) & ~out["Sell on"].isin(muted)]
             return out.sort_values(by=sort_by, ascending=False)
@@ -787,6 +900,9 @@ else:
                            f"and the {scan_depth:g}× depth filter. "
                            "Still check transfer costs and balances before trading.")
                 show_table(gaps_frame, overview_cols)
+            elif gaps:
+                st.info(f"{len(gaps)} route(s) cleared your settings, but none "
+                        "match the current currency / search / mute filters above.")
             else:
                 if best and scan_min > 0:
                     st.info(f"No route cleared your {scan_min:.2f}% minimum. "
@@ -842,13 +958,13 @@ else:
         st.caption(f"FX conversion source: {result['fx_source']}. "
                    "Stablecoins (USDT/USDC) are treated as $1.")
         if result["symbols"]:
-            st.write(f"**{len(result['symbols'])} pairs scanned:** "
-                     + ", ".join(result["symbols"]))
+            st.write(f"**{len(result['symbols'])} pairs scanned:**")
+            st.text(", ".join(result["symbols"]))
 
     if errors:
         with st.expander(f"Connection issues ({len(errors)})"):
             for error in errors:
-                st.write(error)
+                st.text(error)
 
 
 # ------------------------------------------------- withdrawal / network info

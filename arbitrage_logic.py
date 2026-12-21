@@ -4,9 +4,26 @@ Everything here is deterministic maths or formatting so it can be unit
 tested without exchanges, secrets, or a running Streamlit server.
 """
 
+import math
 from collections import Counter
 
 CURRENCY_SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€", "USDT": "₮", "USDC": "$"}
+
+
+def _finite_float(value, default=None):
+    """float(value) when it is a finite number, else `default`.
+
+    Guards every maths/formatting entry point against None / NaN / inf /
+    non-numeric junk arriving in a row, so a malformed value can never
+    crash rendering or silently become a 'profitable' gap.
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
 
 # ---------------------------------------------------------------- fee profiles
 # PLAUSIBLE ESTIMATES ONLY. These are NOT verified account tiers for any
@@ -50,8 +67,18 @@ def fee_profile(profile_name, exchange_ids=None):
     Unknown preset names fall back to Entry; unknown exchanges get a
     conservative default for both maker and taker.
     """
-    profile = FEE_PROFILES_PERCENT.get(profile_name) or FEE_PROFILES_PERCENT["Entry"]
-    ids = list(exchange_ids) if exchange_ids is not None else list(profile)
+    profile = (FEE_PROFILES_PERCENT.get(profile_name)
+               if isinstance(profile_name, str) else None) \
+        or FEE_PROFILES_PERCENT["Entry"]
+    if exchange_ids is None:
+        ids = list(profile)
+    elif isinstance(exchange_ids, str):
+        ids = [exchange_ids]
+    else:
+        try:
+            ids = list(exchange_ids)
+        except TypeError:
+            ids = list(profile)
     return {
         eid: dict(profile.get(eid, {"maker": DEFAULT_FEE_PERCENT,
                                      "taker": DEFAULT_FEE_PERCENT}))
@@ -67,37 +94,49 @@ def effective_fees(fee_inputs, use_maker=False):
     """
     kind = "maker" if use_maker else "taker"
     out = {}
-    for eid, rates in (fee_inputs or {}).items():
+    if not isinstance(fee_inputs, dict):
+        return out
+    for eid, rates in fee_inputs.items():
         if isinstance(rates, dict):
             value = rates.get(kind, rates.get("taker", DEFAULT_FEE_PERCENT))
         else:  # tolerate a plain number
             value = rates
-        out[eid] = float(value)
+        # Invalid / non-finite fees fall back to the conservative default;
+        # valid fees are clamped to a sane 0-100% range.
+        fee = _finite_float(value, DEFAULT_FEE_PERCENT)
+        out[eid] = min(100.0, max(0.0, fee))
     return out
 
 
 # ------------------------------------------------------------------ formatting
 def format_pct(pct) -> str:
     """Signed percentage, e.g. +0.250% / -0.973% (never '+-')."""
-    return f"{float(pct):+.3f}%"
+    value = _finite_float(pct)
+    return "—" if value is None else f"{value:+.3f}%"
 
 
 def format_money(amount, currency) -> str:
+    value = _finite_float(amount)
+    if value is None:
+        return "—"
     sym = CURRENCY_SYMBOLS.get(str(currency).upper(), "")
-    amount = float(amount)
-    sign = "-" if amount < 0 else ""
-    return f"{sign}{sym}{abs(amount):,.2f}"
+    sign = "-" if value < 0 else ""
+    return f"{sign}{sym}{abs(value):,.2f}"
 
 
 def is_profitable(row) -> bool:
-    return float(row.get("Profit after fees (%)", 0) or 0) > 0 and float(
-        row.get("Est. profit", 0) or 0
-    ) > 0
+    if not isinstance(row, dict):
+        return False
+    return _finite_float(row.get("Profit after fees (%)"), 0.0) > 0 and \
+        _finite_float(row.get("Est. profit"), 0.0) > 0
 
 
 def meets_minimum(row, min_net_pct) -> bool:
     """A 'price gap' must actually make money and clear the user's minimum."""
-    return is_profitable(row) and float(row["Profit after fees (%)"]) >= float(min_net_pct)
+    minimum = _finite_float(min_net_pct)
+    if minimum is None or not is_profitable(row):
+        return False
+    return _finite_float(row.get("Profit after fees (%)"), 0.0) >= minimum
 
 
 # --------------------------------------------------------------- route profit
@@ -110,8 +149,8 @@ def route_profit(net_proceeds, net_cost, transfer_cost, pre_funded=False):
     itself and the cost is reported separately as an estimated future
     rebalancing cost instead of reducing route profit.
     """
-    transfer = max(0.0, float(transfer_cost or 0.0))
-    gross = float(net_proceeds) - float(net_cost)
+    transfer = max(0.0, _finite_float(transfer_cost, 0.0))
+    gross = _finite_float(net_proceeds, 0.0) - _finite_float(net_cost, 0.0)
     if pre_funded:
         return gross, transfer
     return gross - transfer, 0.0
@@ -120,11 +159,13 @@ def route_profit(net_proceeds, net_cost, transfer_cost, pre_funded=False):
 # ---------------------------------------------------------------- depth filter
 def passes_depth_filter(row, min_depth_cover) -> bool:
     """True when visible depth on the thinner leg covers >= X x trade size."""
-    try:
-        cover = float(row.get("Depth cover (× trade)", 0) or 0)
-    except (TypeError, ValueError):
+    if not isinstance(row, dict):
         return False
-    return cover >= float(min_depth_cover or 0)
+    cover = _finite_float(row.get("Depth cover (× trade)"))
+    minimum = _finite_float(min_depth_cover, 0.0 if min_depth_cover is None else None)
+    if cover is None or minimum is None:
+        return False
+    return cover >= minimum
 
 
 def is_eligible_gap(row, min_net_pct, min_depth_cover) -> bool:
@@ -143,27 +184,38 @@ def alert_eligible(row, threshold_pct, min_depth_cover=0.0) -> bool:
 def build_telegram_message(rows, threshold_pct, min_depth_cover=0.0,
                            pre_funded=False, limit=10):
     """Return (message or None, qualifying rows) for a manual scan digest."""
-    qualifying = [r for r in rows if alert_eligible(r, threshold_pct, min_depth_cover)]
+    try:
+        rows = list(rows or [])
+    except TypeError:
+        rows = []
+    threshold = _finite_float(threshold_pct, 0.0)
+    depth = _finite_float(min_depth_cover, 0.0)
+    try:
+        limit = max(0, int(limit))
+    except (TypeError, ValueError):
+        limit = 10
+    qualifying = [r for r in rows if alert_eligible(r, threshold, depth)]
     if not qualifying:
         return None, []
     lines = [
         "ARBITRAGE HUNT — MANUAL SCAN SUMMARY",
         f"{len(qualifying)} estimated opportunity(ies) met your "
-        f"{float(threshold_pct):.2f}% alert threshold"
-        + (f" and {float(min_depth_cover):g}× depth filter." if min_depth_cover else "."),
+        f"{threshold:.2f}% alert threshold"
+        + (f" and {depth:g}× depth filter." if depth else "."),
         "",
     ]
     for row in qualifying[:limit]:
         quote = row.get("Quote", "")
         base = str(row.get("Pair", "")).split("/")[0]
+        size = _finite_float(row.get("Size (base)"), 0.0)
         lines.extend([
             f"{row.get('Pair', '')}: Buy on {row.get('Buy on', '')} → Sell on {row.get('Sell on', '')}",
-            f"Buy: spend {float(row.get('Total cost (with fees)', 0)):,.2f} {quote} "
-            f"(incl. fees) for {float(row.get('Size (base)', 0)):,.8g} {base}",
-            f"Sell: {float(row.get('Size (base)', 0)):,.8g} {base} for "
-            f"{float(row.get('Money back (after fees)', 0)):,.2f} {quote} (after fees)",
-            f"Estimated profit: {format_money(row.get('Profit (GBP)', 0), 'GBP')} "
-            f"({format_pct(row.get('Profit after fees (%)', 0))})",
+            f"Buy: spend {_finite_float(row.get('Total cost (with fees)'), 0.0):,.2f} {quote} "
+            f"(incl. fees) for {size:,.8g} {base}",
+            f"Sell: {size:,.8g} {base} for "
+            f"{_finite_float(row.get('Money back (after fees)'), 0.0):,.2f} {quote} (after fees)",
+            f"Estimated profit: {format_money(row.get('Profit (GBP)'), 'GBP')} "
+            f"({format_pct(row.get('Profit after fees (%)'))})",
             "",
         ])
     if len(qualifying) > limit:
@@ -184,9 +236,14 @@ def build_telegram_message(rows, threshold_pct, min_depth_cover=0.0,
 # --------------------------------------------------------------------- history
 def make_history_entry(timestamp, settings, rows, min_net_pct, min_depth_cover):
     """One scan-history record (flat dict, CSV-friendly)."""
-    rows = list(rows or [])
+    try:
+        rows = list(rows or [])
+    except TypeError:
+        rows = []
     eligible = [r for r in rows if is_eligible_gap(r, min_net_pct, min_depth_cover)]
-    best = rows[0] if rows else None
+    best = rows[0] if rows and isinstance(rows[0], dict) else None
+    best_gbp = _finite_float(best.get("Profit (GBP)")) if best else None
+    best_pct = _finite_float(best.get("Profit after fees (%)")) if best else None
     return {
         "Timestamp (UTC)": timestamp,
         "Settings": settings,
@@ -195,16 +252,17 @@ def make_history_entry(timestamp, settings, rows, min_net_pct, min_depth_cover):
         "Best pair": best.get("Pair", "") if best else "",
         "Best route": (f"{best.get('Buy on', '')} → {best.get('Sell on', '')}"
                        if best else ""),
-        "Best profit (GBP)": (round(float(best.get("Profit (GBP)", 0) or 0), 2)
-                              if best else None),
-        "Best profit (%)": (round(float(best.get("Profit after fees (%)", 0) or 0), 3)
-                            if best else None),
+        "Best profit (GBP)": round(best_gbp, 2) if best_gbp is not None else None,
+        "Best profit (%)": round(best_pct, 3) if best_pct is not None else None,
     }
 
 
 def history_stats(history):
     """Aggregate stats over scan-history entries (see make_history_entry)."""
-    history = list(history or [])
+    try:
+        history = [h for h in list(history or []) if isinstance(h, dict)]
+    except TypeError:
+        history = []
     if not history:
         return {
             "scans": 0,
@@ -213,9 +271,10 @@ def history_stats(history):
             "average_best_profit_gbp": None,
             "most_frequent_combo": None,
         }
-    with_gap = sum(1 for h in history if (h.get("Profitable routes") or 0) > 0)
-    best_profits = [float(h["Best profit (GBP)"]) for h in history
-                    if h.get("Best profit (GBP)") is not None]
+    with_gap = sum(1 for h in history
+                   if _finite_float(h.get("Profitable routes"), 0.0) > 0)
+    best_profits = [value for h in history
+                    if (value := _finite_float(h.get("Best profit (GBP)"))) is not None]
     combos = Counter(
         f"{h.get('Best pair', '')} {h.get('Best route', '')}".strip()
         for h in history if h.get("Best pair")
@@ -270,29 +329,35 @@ def parse_currency_info(currencies, code):
 
 def summarise_currency_info(info):
     """One-line human summary of parse_currency_info output."""
-    if not info:
+    if not isinstance(info, dict) or not info:
         return "unavailable"
     parts = []
-    if info.get("fee") is not None:
-        parts.append(f"fee {info['fee']:g} {info['code']}" if isinstance(info["fee"], (int, float))
-                     else f"fee {info['fee']} {info['code']}")
-    if info.get("minimum") is not None:
-        parts.append(f"min withdrawal {info['minimum']:g}" if isinstance(info["minimum"], (int, float))
-                     else f"min withdrawal {info['minimum']}")
+    fee = _finite_float(info.get("fee"))
+    if fee is not None:
+        parts.append(f"fee {fee:g} {info.get('code', '')}".rstrip())
+    elif info.get("fee") is not None:
+        parts.append(f"fee {info['fee']} {info.get('code', '')}".rstrip())
+    minimum = _finite_float(info.get("minimum"))
+    if minimum is not None:
+        parts.append(f"min withdrawal {minimum:g}")
+    elif info.get("minimum") is not None:
+        parts.append(f"min withdrawal {info['minimum']}")
     if info.get("active") is not None:
         parts.append("active" if info["active"] else "inactive")
     if info.get("withdraw_enabled") is not None:
         parts.append("withdrawals enabled" if info["withdraw_enabled"]
                      else "withdrawals disabled")
-    networks = info.get("networks") or {}
-    if networks:
+    networks = info.get("networks")
+    if isinstance(networks, dict) and networks:
         net_bits = []
         for name, net in list(networks.items())[:6]:
-            bit = name
-            if isinstance(net.get("fee"), (int, float)):
-                bit += f" (fee {net['fee']:g})"
-            if net.get("active") is False or net.get("withdraw_enabled") is False:
-                bit += " [disabled]"
+            bit = str(name)
+            if isinstance(net, dict):
+                net_fee = _finite_float(net.get("fee"))
+                if net_fee is not None:
+                    bit += f" (fee {net_fee:g})"
+                if net.get("active") is False or net.get("withdraw_enabled") is False:
+                    bit += " [disabled]"
             net_bits.append(bit)
         parts.append("networks: " + ", ".join(net_bits))
     return "; ".join(parts) if parts else "unavailable"
